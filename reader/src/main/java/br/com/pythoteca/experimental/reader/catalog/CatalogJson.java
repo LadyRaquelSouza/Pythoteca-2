@@ -6,15 +6,15 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-/** Narrow decoder for the existing index schemas, not a general lesson parser. */
+/** Narrow decoder for the multidisciplinary index schema, not a general lesson parser. */
 public final class CatalogJson {
     public static final int MAX_INDEX_BYTES = 8 * 1024 * 1024;
     private final String source;
     private int pos;
     private CatalogJson(String source) { this.source = source; }
 
-    public static List<CatalogMetadata.Lesson> decode(byte[] legacy, byte[] current) {
-        return CatalogMetadata.validate(parse(legacy), parse(current));
+    public static List<CatalogMetadata.Lesson> decode(byte[] current) {
+        return CatalogMetadata.validate(parse(current));
     }
 
     private static Map<String,Object> parse(byte[] bytes) {
