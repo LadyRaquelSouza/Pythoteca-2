@@ -1,0 +1,7 @@
+# CATALOG-001.4 — Homologação experimental Android
+
+Base cbb2d13cbed345ff837bc706cfa67a4b40d178c6. PR #40 head 26f0e7770c1358e84a1e3088566acc5bb0d86bf0, Library 46189400095 primeira tentativa job 141116510286 confirmou seis marcadores incluindo CATALOG_CACHE_OK. ARCH 46189400144 10/12,11/12,12/12; falhas reader2048 141117558213 e executor2048 141117558283/141119502984, logs não revisados.
+
+Objetivo: executar a mesma verificação RSA3072 e cache NIO no Android real do emulador, em diretório privado temporário sob noBackupFilesDir. Chaves efêmeras apenas no APK de instrumentação. Alternativa testar somente JVM não cobre provedor JCA nem filesystem Android. Integrar teste ao modo full existente, sem alterar modos isolados ping/python. Validar instalação, reabertura, atualização, idempotência, adulteração, rollback, piso inicial, falhas antes/depois do rename, truncamento e limpeza. Exigir marker no resultado da instrumentação, além do código de sucesso. Sem rede, chave de produção ou alteração de UI/Library. API35 em 4K/16K; API29 e dispositivo físico pendentes. Não simula morte abrupta, concorrência multiprocessos, perda de energia ou rollback após exclusão do estado. Reversão: remover teste e gate, sem efeito sobre app de produção.
+
+Próximo: ferramenta privada de assinatura e provisionamento, política de rotação/revogação, transporte restrito, parser de aulas e integração. Não declarar publicação autenticada antes de chave real e aprovação.
