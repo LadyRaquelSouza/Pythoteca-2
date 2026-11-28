@@ -83,3 +83,5 @@ PR #34 integrado 5ef3aaa, ARCH run 46164097073 tentativa 1 12/12, JS probe fixa 
 PR #35 integrado 84ad719, head 1d1fdc1, ARCH 46167497972 tentativas 10/12,11/12,12/12; navegação validada 4K/16K. CATALOG-001.1 branch catalog/001-metadata-contract: auditoria Library b327b53, 48 entradas incluindo demo, teto candidato 4 MiB; domínio de metadados e gate JVM implementados, aguardando CI. Sem acesso remoto ou alterações Library.
 
 CATALOG-001.1 PR #36 integrado 6729052; ARCH 46174134207 10/12,11/12,12/12; CATALOG_METADATA_OK na primeira tentativa. Branch catalog/001-strict-json implementa decoder restrito e CI com Library b327b53, 47 aulas de estudo. Autenticação, rede, cache e schema de aulas pendentes. Aguardar CI.
+
+CATALOG-001.2a: PR #37 integrado f12a736, Library 46181330576 primeira tentativa CATALOG_LIBRARY_47_OK, ARCH 46181330512 segunda tentativa 12/12. CATALOG-001.2b: [contrato de confiança](CATALOG-TRUST.md), branch catalog/001-signature, verificador e testes efêmeros implementados; aguardar CI. Sem chaves reais, rede ou alteração Library.
