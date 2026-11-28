@@ -1,0 +1,29 @@
+name: CATALOG-001 pinned Library
+on:
+  pull_request:
+    paths:
+      - 'reader/src/main/java/br/com/pythoteca/experimental/reader/catalog/**'
+      - 'tests/Catalog*'
+      - 'tests/catalog-metadata.sh'
+      - '.github/workflows/catalog-library.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  library:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch pinned public content as data
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/library"
+          git init "$root"
+          git -C "$root" fetch --depth=1 https://github.com/LadyRaquelSouza/Pythoteca-Library.git b327b53bbf36a0c4d66583963105cd5c1c3b82c4
+          test "$(git -C "$root" rev-parse FETCH_HEAD)" = b327b53bbf36a0c4d66583963105cd5c1c3b82c4
+          git -C "$root" archive FETCH_HEAD catalog modules | tar -x -C "$root"
+      - name: Validate index grammar and all study lesson hashes
+        run: bash tests/catalog-metadata.sh "$RUNNER_TEMP/library"
