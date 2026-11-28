@@ -19,8 +19,7 @@ public final class CatalogMetadata {
     private static final Pattern ID = Pattern.compile("aula[0-9]{2,8}");
     private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
     private static final Set<String> V2_DISCIPLINES = Set.of("arquitetura", "portugol", "java",
-        "sistemas_operacionais", "ti", "modelagem_dados");
-    private static final Set<String> V1_KEYS = Set.of("id", "title", "subtitle", "sha256", "bytes");
+        "sistemas_operacionais", "ti", "modelagem_dados", "python");
     private static final Set<String> V2_KEYS = Set.of("id", "title", "subtitle", "sha256", "bytes", "discipline");
 
     private CatalogMetadata() {}
@@ -37,9 +36,8 @@ public final class CatalogMetadata {
             this.discipline = discipline;
             this.sha256 = sha256;
             this.bytes = bytes;
-            this.path = (schema == 1 ? "catalog/" : "modules/") + id + ".json";
+            this.path = "modules/" + id + ".json";
         }
-        public boolean isDemo() { return schema == 1 && id.equals("aula99"); }
 
         /** Verify actual bytes before decoding; the caller must authenticate metadata separately. */
         public boolean matches(byte[] content) {
@@ -54,14 +52,12 @@ public final class CatalogMetadata {
         }
     }
 
-    /** Explicit legacy/current slots prevent an index from choosing its own directory. */
-    public static List<Lesson> validate(Map<?, ?> legacy, Map<?, ?> current) {
-        List<?> a = entries(legacy, 1), b = entries(current, 2);
-        if (a.size() > MAX_LESSONS || b.size() > MAX_LESSONS ||
-                a.size() + b.size() > MAX_LESSONS) throw invalid("Too many lessons");
+    /** Only the multidisciplinary v2 index is accepted. */
+    public static List<Lesson> validate(Map<?, ?> current) {
+        List<?> b = entries(current, 2);
+        if (b.size() > MAX_LESSONS) throw invalid("Too many lessons");
         Set<String> seen = new HashSet<>();
         List<Lesson> output = new ArrayList<>();
-        append(a, 1, seen, output);
         append(b, 2, seen, output);
         return Collections.unmodifiableList(output);
     }
@@ -77,19 +73,19 @@ public final class CatalogMetadata {
         for (Object entry : entries) {
             if (!(entry instanceof Map<?, ?>)) throw invalid("Invalid lesson");
             Map<?, ?> row = (Map<?, ?>) entry;
-            if (!row.keySet().equals(schema == 1 ? V1_KEYS : V2_KEYS)) throw invalid("Unexpected fields");
+            if (!row.keySet().equals(V2_KEYS)) throw invalid("Unexpected fields");
             String id = string(row.get("id"), 12, false);
             String title = string(row.get("title"), MAX_TITLE, false);
             String subtitle = string(row.get("subtitle"), MAX_SUBTITLE, true);
             String hash = string(row.get("sha256"), 64, false);
-            String discipline = schema == 1 ? "python" : string(row.get("discipline"), 64, false);
+            String discipline = string(row.get("discipline"), 64, false);
             long size = integer(row.get("bytes"));
             if (!ID.matcher(id).matches() || !seen.add(id)) throw invalid("Invalid or duplicate ID");
             if (!HASH.matcher(hash).matches()) throw invalid("Invalid digest");
-            if (schema == 2 && !V2_DISCIPLINES.contains(discipline)) throw invalid("Unsupported discipline");
+            if (!V2_DISCIPLINES.contains(discipline)) throw invalid("Unsupported discipline");
             if (size < 1 || size > MAX_LESSON_BYTES) throw invalid("Invalid lesson size");
             Lesson lesson = new Lesson(schema, id, title, subtitle, discipline, hash, (int) size);
-            if (!lesson.isDemo()) output.add(lesson);
+            output.add(lesson);
         }
     }
 
