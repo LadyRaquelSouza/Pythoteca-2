@@ -15,3 +15,6 @@ adb install -r reader/build/outputs/apk/androidTest/debug/reader-debug-androidTe
 timeout 120 adb shell am instrument -w -r -e mode catalog-network br.com.pythoteca.experimental.reader.test/br.com.pythoteca.experimental.reader.ProtocolTest 2>&1 | tee network-evidence/instrumentation.txt
 grep -q 'CATALOG_LIVE_HTTPS_OK' network-evidence/instrumentation.txt
 grep -q 'INSTRUMENTATION_CODE: -1' network-evidence/instrumentation.txt
+timeout 120 adb shell am instrument -w -r -e mode catalog-tls br.com.pythoteca.experimental.reader.test/br.com.pythoteca.experimental.reader.ProtocolTest 2>&1 | tee network-evidence/tls-instrumentation.txt
+grep -q 'CATALOG_TLS_NEGATIVE_OK' network-evidence/tls-instrumentation.txt
+grep -q 'INSTRUMENTATION_CODE: -1' network-evidence/tls-instrumentation.txt
