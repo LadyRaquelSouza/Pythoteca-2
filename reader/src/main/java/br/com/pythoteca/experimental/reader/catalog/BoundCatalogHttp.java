@@ -16,6 +16,11 @@ public final class BoundCatalogHttp {
         return new CatalogTransport(revision,(uri,max,exact) -> fetch(client,uri,max,exact));
     }
 
+    public static CatalogDiscovery discovery() {
+        OkHttpClient client = client(Dns.SYSTEM);
+        return new CatalogDiscovery((uri,max,exact) -> fetch(client,uri,max,exact));
+    }
+
     static OkHttpClient client(Dns resolver) {
         return new OkHttpClient.Builder()
             .dns(host -> {
