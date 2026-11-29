@@ -39,6 +39,7 @@ public class ProtocolTest extends Instrumentation {
             }
             if (!"full".equals(mode)) throw new AssertionError("Unknown mode");
             br.com.pythoteca.experimental.reader.catalog.AndroidCatalogCacheCheck.run(c);
+            br.com.pythoteca.experimental.reader.catalog.AndroidBoundHttpCheck.run();
             int[][] invalid = {{999,Protocol.VERSION,1},{Protocol.PING,999,1},{Protocol.PING,Protocol.VERSION,0}};
             for (int[] a : invalid) {
                 Message m = Message.obtain(null,a[0],a[1],a[2]); m.replyTo=reply; remote[0].send(m);
@@ -84,7 +85,7 @@ public class ProtocolTest extends Instrumentation {
             again.replyTo=reply; recovered.send(again);
             Message answer=replies.poll(25,TimeUnit.SECONDS);
             if(answer==null || answer.what!=Protocol.PYTHON_RESULT || answer.arg1!=Protocol.VERSION || answer.arg2!=32 || answer.sendingUid!=uid || answer.getData().getInt("value")!=42 || oldPid<=0 || answer.getData().getInt("pid")<=0 || answer.getData().getInt("pid")==oldPid) throw new AssertionError("Recovery failed");
-            result.putString("stream","CATALOG_ANDROID_CACHE_OK\nPYTHOTECA_WATCHDOG_OK\\nPYTHOTECA_BUSY_OK\\nPYTHOTECA_PROCESS_RECOVERY_OK\\nPYTHOTECA_INVALID_MESSAGES_DENIED\nPYTHOTECA_PYTHON_EXCEPTION_RECOVERED\nPYTHOTECA_PYTHON_NETWORK_DENIED");
+            result.putString("stream","CATALOG_BOUND_HTTP_ANDROID_OK\nCATALOG_ANDROID_CACHE_OK\nPYTHOTECA_WATCHDOG_OK\\nPYTHOTECA_BUSY_OK\\nPYTHOTECA_PROCESS_RECOVERY_OK\\nPYTHOTECA_INVALID_MESSAGES_DENIED\nPYTHOTECA_PYTHON_EXCEPTION_RECOVERED\nPYTHOTECA_PYTHON_NETWORK_DENIED");
             finish(Activity.RESULT_OK,result);
         } catch(Throwable e) { result.putString("stream",e.toString()); finish(Activity.RESULT_CANCELED,result); }
         finally { if(bound)c.unbindService(conn); thread.quitSafely(); }
