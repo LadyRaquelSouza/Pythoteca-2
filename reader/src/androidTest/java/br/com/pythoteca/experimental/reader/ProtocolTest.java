@@ -23,6 +23,12 @@ public class ProtocolTest extends Instrumentation {
         };
         boolean bound = false;
         try {
+            if ("catalog-network".equals(mode)) {
+                br.com.pythoteca.experimental.reader.catalog.AndroidCatalogNetworkCheck.run();
+                result.putString("stream","CATALOG_LIVE_HTTPS_OK");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             bound = c.bindService(new Intent().setClassName(Protocol.EXECUTOR, Protocol.SERVICE), conn, Context.BIND_AUTO_CREATE);
             if (!bound || !connected.await(10, TimeUnit.SECONDS)) throw new AssertionError("Bind failed");
             Messenger reply = new Messenger(new Handler(thread.getLooper(), msg -> { replies.add(Message.obtain(msg)); return true; }));
