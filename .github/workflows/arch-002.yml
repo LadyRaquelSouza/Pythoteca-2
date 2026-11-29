@@ -134,6 +134,9 @@ jobs:
           set -euo pipefail
           tool="$ANDROID_HOME/build-tools/35.0.0/aapt"
           "$tool" dump badging reader/build/outputs/apk/debug/reader-debug.apk
+          "$tool" dump permissions reader/build/outputs/apk/debug/reader-debug.apk > /tmp/reader-permissions
+          cat /tmp/reader-permissions
+          grep -q android.permission.INTERNET /tmp/reader-permissions
           "$tool" dump badging executor/build/outputs/apk/debug/executor-debug.apk
           "$tool" dump permissions executor/build/outputs/apk/debug/executor-debug.apk > /tmp/executor-permissions
           cat /tmp/executor-permissions

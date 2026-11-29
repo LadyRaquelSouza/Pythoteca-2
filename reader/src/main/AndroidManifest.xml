@@ -2,7 +2,7 @@
     <permission android:name="br.com.pythoteca.experimental.reader.permission.BIND_EXECUTOR" android:protectionLevel="signature"/>
     <uses-permission android:name="br.com.pythoteca.experimental.reader.permission.BIND_EXECUTOR"/>
     <queries><package android:name="br.com.pythoteca.experimental.executor"/></queries>
-    <application android:label="Pythoteca Experimento" android:allowBackup="false">
+    <application android:label="Pythoteca Experimento" android:allowBackup="false" android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
