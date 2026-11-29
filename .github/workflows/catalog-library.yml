@@ -4,6 +4,7 @@ on:
     paths:
       - 'reader/src/main/java/br/com/pythoteca/experimental/reader/catalog/**'
       - 'tests/Catalog*'
+      - 'tools/catalog/**'
       - 'tests/catalog-metadata.sh'
       - '.github/workflows/catalog-library.yml'
   workflow_dispatch:
