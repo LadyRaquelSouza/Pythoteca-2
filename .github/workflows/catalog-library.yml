@@ -30,3 +30,5 @@ jobs:
         run: bash tests/catalog-metadata.sh "$RUNNER_TEMP/library"
       - name: Verify local OpenSSL signing with disposable keys
         run: python3 tests/CatalogSigningTest.py "$RUNNER_TEMP/library"
+      - name: Verify disposable key provisioning and recovery
+        run: python3 tests/CatalogKeygenTest.py
