@@ -21,3 +21,7 @@ Cada PR deve incluir atualização do diário ou justificar por que não precisa
 - [Modelo de registro](TEMPLATE.md)
 
 A reconstrução inicial é retrospectiva e não equivale a uma auditoria integral de todas as conversas ou logs.
+
+## Ciclo de retomada aprovado pela mantenedora
+
+Na mesma sessão, verificar CI e head exato, registrar resultados, integrar PR aprovado e implementar o próximo incremento coerente até abrir novo PR ou encontrar bloqueio real. Não exigir novo comando de continuação entre merge e implementação. Preservar critérios de segurança e decisões que exigem aprovação. Não prometer trabalho fora da sessão.
