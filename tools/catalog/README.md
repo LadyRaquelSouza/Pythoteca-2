@@ -21,3 +21,13 @@ bash tools/catalog/publisher.sh verify /caminho/staging-novo /caminho/public.der
 ```
 
 Verificar geração, conteúdo e arquivos autorizados antes de publicar. A ferramenta não faz commit/push nem verifica arquivos extras não indexados; não publicar o diretório inteiro sem revisão. Não confundir chave pública recebida junto da publicação com âncora confiável. Nunca colocar chave privada na árvore Library, Pythoteca-2, staging ou CI público. Não usar material real antes de homologação do assinador e política de provisionamento.
+
+## Provisionamento local experimental
+
+Após aprovação da política e do CI, executar em revisão confiável, fora de árvores Git, com diretório pai pertencente à mantenedora e sem escrita de grupo/outros:
+
+```bash
+bash tools/catalog/keygen.sh "$HOME/.pythoteca-publication-key"
+```
+
+O destino não pode existir. OpenSSL solicita senha e confirmação, depois solicita novamente para extrair a chave pública e testar assinatura. Use senha forte exclusiva; nunca forneça em argumentos, chat ou arquivos de log. O diretório contém private.pem (secreto cifrado), public.der e fingerprint.sha256. Guardar backup cifrado separado e senha separadamente; conferir public.der contra fingerprint registrado por canal independente. Não publicar a pasta. Somente public.der e fingerprint podem ser compartilhados. Ainda não criar identidade definitiva antes de homologação e aprovação da política. Não há provisionamento automático no APK.
