@@ -4,6 +4,7 @@ on:
     paths:
       - 'reader/src/main/java/br/com/pythoteca/experimental/reader/catalog/**'
       - 'tests/Catalog*'
+      - 'reader/src/androidTest/java/br/com/pythoteca/experimental/reader/catalog/AndroidCatalogNetworkCheck.java'
       - 'tools/catalog/**'
       - 'tests/catalog-metadata.sh'
       - '.github/workflows/catalog-library.yml'
@@ -26,6 +27,9 @@ jobs:
           git -C "$root" fetch --depth=1 https://github.com/LadyRaquelSouza/Pythoteca-Library.git b327b53bbf36a0c4d66583963105cd5c1c3b82c4
           test "$(git -C "$root" rev-parse FETCH_HEAD)" = b327b53bbf36a0c4d66583963105cd5c1c3b82c4
           git -C "$root" archive FETCH_HEAD modules | tar -x -C "$root"
+      - name: Check exact index digest used by network probe
+        run: |
+          echo "63c15da4aa19048e52bda811e08c1f05e2a040ed7bdcb57d6183a6122572e265  $RUNNER_TEMP/library/modules/index.json" | sha256sum -c -
       - name: Validate index grammar and all study lesson hashes
         run: bash tests/catalog-metadata.sh "$RUNNER_TEMP/library"
       - name: Verify local OpenSSL signing with disposable keys
