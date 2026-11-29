@@ -8,7 +8,13 @@ bash tools/catalog/publisher.sh prepare /caminho/Pythoteca-Library /caminho/stag
 
 O número 1 é apenas exemplo para primeira publicação; jamais reutilizar geração para conteúdo diferente. Conferir a última geração publicada e manter registro independente antes de assinar. A origem deve ser estática, revisada e sem modificações concorrentes; staging deve ser um diretório novo fora dela, sob controle exclusivo da mantenedora. A ferramenta valida índice e hashes, não gera índice novo nem revisa conteúdo pedagógico ou material privado. Copia somente aulas indexadas, índice e manifesto binário. Não altera a origem. Não publicar staging incompleto.
 
-A assinatura destacada ainda depende do procedimento privado a homologar. Depois de obter manifest.sig e a chave pública confiável no formato DER SPKI por canal independente:
+A assinatura local experimental requer OpenSSL, Git e utilitários GNU do Linux. Após revisar a publicação, fornecer chave privada PKCS#8 PEM criptografada já provisionada (permissão 600, fora de qualquer repositório e staging) e chave pública DER SPKI confiável obtida por canal independente:
+
+```bash
+bash tools/catalog/sign.sh /caminho/staging-novo /caminho/privada.pem /caminho/public.der 1
+```
+
+Digitar a senha somente no prompt do OpenSSL. O assinador verifica a geração exata e todos os arquivos antes de assinar; verifica a assinatura com a chave pública fornecida antes de instalar manifest.sig sem sobrescrever. Não executar código de PRs com chaves reais; usar revisão confiável previamente auditada. Não criar chave permanente antes de aprovar política de provisionamento, backup, rotação, revogação e controle de geração. Staging e host sob controle exclusivo, sem modificações concorrentes. A assinatura não comprova que conteúdo foi editorialmente revisado. Para verificação independente:
 
 ```bash
 bash tools/catalog/publisher.sh verify /caminho/staging-novo /caminho/public.der 1
