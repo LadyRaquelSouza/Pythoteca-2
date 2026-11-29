@@ -1,9 +1,14 @@
 package br.com.pythoteca.experimental.reader.catalog;
 
-import java.net.*;
-import java.util.*;
+import java.net.InetAddress;
+import java.net.Proxy;
+import java.net.UnknownHostException;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
-import okhttp3.*;
+import okhttp3.Authenticator;
+import okhttp3.CookieJar;
+import okhttp3.OkHttpClient;
 
 public final class AndroidBoundHttpCheck {
     private static void check(boolean value) { if (!value) throw new AssertionError("Bound HTTP policy failed"); }
