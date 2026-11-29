@@ -23,6 +23,12 @@ public class ProtocolTest extends Instrumentation {
         };
         boolean bound = false;
         try {
+            if ("catalog-tls".equals(mode)) {
+                br.com.pythoteca.experimental.reader.catalog.AndroidCatalogTlsCheck.run();
+                result.putString("stream","CATALOG_TLS_NEGATIVE_OK");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if ("catalog-network".equals(mode)) {
                 br.com.pythoteca.experimental.reader.catalog.AndroidCatalogNetworkCheck.run();
                 result.putString("stream","CATALOG_LIVE_HTTPS_OK");
