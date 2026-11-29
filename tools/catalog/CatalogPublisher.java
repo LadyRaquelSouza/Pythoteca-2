@@ -60,13 +60,31 @@ public final class CatalogPublisher {
         System.out.println("CATALOG_PREPARED generation=" + generation + " lessons=" + lessons.size());
     }
 
+    static void checkPrepared(Path staging, long generation) throws Exception {
+        Path root = staging.toRealPath(), dir = modules(root);
+        byte[] index = read(dir.resolve("index.json"), CatalogJson.MAX_INDEX_BYTES);
+        var lessons = CatalogJson.decode(index);
+        if (generation <= 0 || lessons.isEmpty()) throw new IOException("Invalid publication");
+        byte[] expected = ByteBuffer.allocate(CatalogTrust.MANIFEST_BYTES)
+            .put("PYTHCAT2".getBytes(StandardCharsets.US_ASCII)).putLong(generation)
+            .putInt(index.length).put(MessageDigest.getInstance("SHA-256").digest(index)).putLong(0).array();
+        if (!MessageDigest.isEqual(expected, read(root.resolve("manifest.bin"), CatalogTrust.MANIFEST_BYTES)))
+            throw new IOException("Manifest does not match reviewed generation and index");
+        for (var entry : lessons) lesson(dir,entry);
+        System.out.println("CATALOG_SIGN_INPUT_OK generation=" + generation + " lessons=" + lessons.size());
+    }
+
     static void verify(Path staging, Path publicKey, long floor) throws Exception {
+        verifyDetached(staging,publicKey,floor,staging.resolve("manifest.sig"));
+    }
+
+    static void verifyDetached(Path staging, Path publicKey, long floor, Path signature) throws Exception {
         Path root = staging.toRealPath(), dir = modules(root);
         PublicKey key = KeyFactory.getInstance("RSA").generatePublic(
             new X509EncodedKeySpec(read(publicKey,4096)));
         var verified = CatalogTrust.verify(key,floor,null,
             read(root.resolve("manifest.bin"),CatalogTrust.MANIFEST_BYTES),
-            read(root.resolve("manifest.sig"),CatalogTrust.SIGNATURE_BYTES),
+            read(signature,CatalogTrust.SIGNATURE_BYTES),
             read(dir.resolve("index.json"),CatalogJson.MAX_INDEX_BYTES));
         if (verified.lessons.isEmpty()) throw new IOException("Empty publication");
         for (var entry : verified.lessons) lesson(dir,entry);
@@ -75,6 +93,12 @@ public final class CatalogPublisher {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 3 && args[0].equals("check")) {
+            checkPrepared(Path.of(args[1]),Long.parseLong(args[2])); return;
+        }
+        if (args.length == 5 && args[0].equals("verify-detached")) {
+            verifyDetached(Path.of(args[1]),Path.of(args[2]),Long.parseLong(args[3]),Path.of(args[4])); return;
+        }
         if (args.length != 4) throw new IllegalArgumentException(
             "prepare SOURCE STAGING GENERATION | verify STAGING PUBLIC_KEY_DER MIN_GENERATION");
         long generation = Long.parseLong(args[3]);
