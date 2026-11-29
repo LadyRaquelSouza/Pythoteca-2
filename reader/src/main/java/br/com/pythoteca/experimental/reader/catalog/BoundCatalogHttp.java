@@ -37,12 +37,17 @@ public final class BoundCatalogHttp {
             .build();
     }
 
-    private static byte[] fetch(OkHttpClient client, URI uri, int max, boolean exact) throws IOException {
+    static final class HttpStatusException extends IOException {
+        final int status;
+        HttpStatusException(int status) { super("Unexpected HTTP status: " + status); this.status=status; }
+    }
+
+    static byte[] fetch(OkHttpClient client, URI uri, int max, boolean exact) throws IOException {
         Request request = new Request.Builder().url(uri.toString()).get()
             .header("Accept-Encoding","identity").build();
         try (Response response = client.newCall(request).execute()) {
-            if (response.code()!=200 || response.handshake()==null)
-                throw new IOException("Unexpected HTTPS response");
+            if (response.handshake()==null) throw new IOException("Missing TLS handshake");
+            if (response.code()!=200) throw new HttpStatusException(response.code());
             String encoding=response.header("Content-Encoding");
             if (encoding!=null && !encoding.equalsIgnoreCase("identity"))
                 throw new IOException("Unexpected content encoding");
