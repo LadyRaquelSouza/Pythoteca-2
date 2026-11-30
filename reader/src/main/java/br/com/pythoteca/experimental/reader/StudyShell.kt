@@ -39,7 +39,8 @@ private val disciplines = listOf(
 )
 
 @Composable
-internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit, publication: br.com.pythoteca.experimental.reader.catalog.CatalogDiscovery.Publication? = null) {
+internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit, publication: br.com.pythoteca.experimental.reader.catalog.CatalogDiscovery.Publication? = null,
+    catalogStatus: String = "", catalogBusy: Boolean = false, onRefreshCatalog: () -> Unit = {}) {
     var screen by rememberSaveable { mutableStateOf(Destination.HOME.name) }
     var dark by rememberSaveable { mutableStateOf(true) }
     var discipline by rememberSaveable { mutableStateOf("") }
@@ -72,7 +73,7 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                         when (destination) {
                             Destination.HOME -> {
                                 Text("Seu espaço de estudos", style = MaterialTheme.typography.headlineSmall)
-                                Text("Versão experimental · conteúdo ainda não conectado",
+                                Text(if (publication == null) "Versão experimental · conteúdo ainda não conectado" else "Versão experimental · catálogo autenticado",
                                     style = MaterialTheme.typography.bodyMedium)
                                 StudyPanel {
                                     Text("Trilha de estudos", style = MaterialTheme.typography.titleMedium)
@@ -90,7 +91,11 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                             Destination.LIBRARY -> {
                                 Text(if (discipline.isEmpty()) "Biblioteca por disciplina" else discipline,
                                     style = MaterialTheme.typography.headlineSmall)
-                                if (publication == null) Text("Catálogo ainda não conectado. Nenhuma aula disponível nesta versão.")
+                                if (discipline.isEmpty()) {
+                                    Text(catalogStatus)
+                                    OutlinedButton(enabled = !catalogBusy, onClick = onRefreshCatalog) { Text("Atualizar catálogo") }
+                                }
+                                if (publication == null) Text("Nenhuma aula autenticada disponível.")
                                 if (discipline.isEmpty()) disciplines.forEach { name ->
                                     OutlinedButton(onClick = { discipline = name }, modifier = Modifier.fillMaxWidth()) { Text(name) }
                                 } else if (publication != null) {
