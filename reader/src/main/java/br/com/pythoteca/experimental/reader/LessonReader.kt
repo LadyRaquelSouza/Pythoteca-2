@@ -13,6 +13,7 @@ import br.com.pythoteca.experimental.reader.catalog.StudyLesson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 private sealed interface ReadingState {
     data object Loading : ReadingState
@@ -52,28 +53,44 @@ internal fun LessonReader(publication: CatalogDiscovery.Publication?, lessonId: 
         return
     }
     if (showProgress && ready != null) {
-        androidx.activity.compose.BackHandler { showProgress = false }
         val lesson = ready.lesson
         var progress by remember(lesson) { mutableStateOf(store.status(lesson)) }
-        fun refresh() { progress = store.status(lesson) }
+        val scope = rememberCoroutineScope()
+        var busy by remember { mutableStateOf(false) }
+        var writeError by remember { mutableStateOf(false) }
+        androidx.activity.compose.BackHandler { if (!busy && !writeError) showProgress = false }
+        fun persist(action: () -> Boolean) {
+            if (busy) return
+            busy = true
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) { action() }
+                    writeError = !result
+                    if (result) progress = store.status(lesson)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { writeError = true }
+                finally { busy = false }
+            }
+        }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { showProgress = false }) { Text("Voltar aos capítulos") }
+            TextButton(enabled = !busy && !writeError, onClick = { showProgress = false }) { Text("Voltar aos capítulos") }
             Text("Progresso da aula", style = MaterialTheme.typography.headlineSmall)
             Text("Essenciais concluídos: ${progress.essentialDone} de ${progress.essentialTotal}")
             Text("Exercícios opcionais não impedem a conclusão.")
+            if (writeError) Text("Falha ao gravar. Repita a confirmação.", color = MaterialTheme.colorScheme.error)
             Row {
-                Checkbox(checked = progress.readingDone, onCheckedChange = {
-                    store.markReading(lesson, it); refresh()
+                Checkbox(enabled = !busy, checked = progress.readingDone, onCheckedChange = { value ->
+                    persist { store.markReading(lesson, value) }
                 })
                 Text("Declaro que concluí a leitura", modifier = Modifier.padding(top = 12.dp))
             }
             if (progress.completed) {
                 Text("Aula concluída")
-                OutlinedButton(onClick = { store.reopen(lesson); refresh() }) { Text("Reabrir aula") }
+                OutlinedButton(enabled = !busy, onClick = { persist { store.reopen(lesson) } }) { Text("Reabrir aula") }
             } else {
-                Button(enabled = progress.readingDone && progress.essentialDone == progress.essentialTotal,
-                    onClick = { store.markCompleted(lesson); refresh() }) { Text("Concluir aula") }
+                Button(enabled = !busy && progress.readingDone && progress.essentialDone == progress.essentialTotal,
+                    onClick = { persist { store.markCompleted(lesson) } }) { Text("Concluir aula") }
             }
         }
         return
