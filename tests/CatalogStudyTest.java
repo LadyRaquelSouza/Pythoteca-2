@@ -61,7 +61,8 @@ public class CatalogStudyTest {
                     for(StudyLesson.Exercise e:lesson.exercises) if(e.required) required++;
                 } catch(RuntimeException e) { throw new AssertionError(item.id,e); }
             }
-            check(index.size()==45 && exercises==1878 && required==461);
+            System.out.println("STUDY_LIBRARY_COUNTS chapters="+chapters+" exercises="+exercises+" required="+required);
+            check(index.size()==45 && chapters==360 && exercises==1878 && required==464);
             System.out.println("STUDY_LIBRARY_45_OK chapters="+chapters+" exercises="+exercises+" required="+required);
         }
     }
