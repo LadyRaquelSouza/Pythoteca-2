@@ -13,3 +13,17 @@ run_test() {
 }
 run_test br.com.pythoteca.experimental.ipctest.test/br.com.pythoteca.experimental.ipctest.ProbeTest PYTHOTECA_FOREIGN_UID_DENIED
 run_test br.com.pythoteca.experimental.reader.test/br.com.pythoteca.experimental.reader.ProtocolTest CATALOG_BOUND_HTTP_ANDROID_OK CATALOG_ANDROID_CACHE_OK STUDY_READER_UI_OK PYTHOTECA_INVALID_MESSAGES_DENIED PYTHOTECA_PYTHON_EXCEPTION_RECOVERED PYTHOTECA_PYTHON_NETWORK_DENIED PYTHOTECA_WATCHDOG_OK PYTHOTECA_BUSY_OK PYTHOTECA_PROCESS_RECOVERY_OK
+
+# Separate instrumentation invocations, with explicit force-stop between them.
+reader=br.com.pythoteca.experimental.reader
+runner="$reader.test/$reader.ProtocolTest"
+run_progress() {
+  local output
+  output=$(timeout 120 adb shell am instrument -w -r -e mode "$1" "$runner")
+  printf '%s\n' "$output"
+  grep -q "$2" <<< "$output"
+  grep -q 'INSTRUMENTATION_CODE: -1' <<< "$output"
+}
+run_progress progress-seed STUDY_PROCESS_SEED_OK
+adb shell am force-stop "$reader"
+run_progress progress-verify STUDY_PROCESS_RECOVERY_OK
