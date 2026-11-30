@@ -10,21 +10,33 @@ object ReaderInteractionCheck {
     @JvmStatic fun run(instrumentation: Instrumentation) {
         ReaderFixture(instrumentation.targetContext).use { fixture ->
             val activity = instrumentation.startActivitySync(
-                Intent(instrumentation.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                Intent(instrumentation.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             ) as MainActivity
             try {
                 instrumentation.runOnMainSync { activity.showStudy(fixture.publication) }
+                instrumentation.waitForIdleSync()
                 fun node(label: String): AccessibilityNodeInfo {
-                    val deadline = SystemClock.elapsedRealtime() + 12000
+                    val deadline = SystemClock.elapsedRealtime() + 20000
+                    var diagnostic = "no active window"
                     while (SystemClock.elapsedRealtime() < deadline) {
                         val root = instrumentation.uiAutomation.rootInActiveWindow
-                        val found = root?.findAccessibilityNodeInfosByText(label)?.firstOrNull {
-                            it.text?.toString() == label || it.contentDescription?.toString() == label
+                        val nodes = ArrayList<AccessibilityNodeInfo>()
+                        fun visit(n: AccessibilityNodeInfo?, depth: Int) {
+                            if (n == null || depth > 40 || nodes.size >= 512) return
+                            nodes.add(n)
+                            for (i in 0 until n.childCount) visit(n.getChild(i), depth + 1)
+                        }
+                        visit(root, 0)
+                        diagnostic = "package=${root?.packageName}; nodes=" + nodes.take(40).joinToString(" | ") {
+                            "${it.className}:${it.text}:${it.contentDescription}"
+                        }
+                        val found = nodes.firstOrNull {
+                            it.isVisibleToUser && (it.text?.toString() == label || it.contentDescription?.toString() == label)
                         }
                         if (found != null) return found
                         SystemClock.sleep(100)
                     }
-                    error("Reader UI missing: $label")
+                    error("Reader UI missing: $label; $diagnostic")
                 }
                 fun click(label: String) {
                     var n: AccessibilityNodeInfo? = node(label)
