@@ -69,6 +69,12 @@ public final class CatalogDiscoveryTest {
             CatalogDiscovery.Publication next=discovery.refresh(cache);
             check(next.revision.equals(B) && next.catalog.state.generation==11);
             check(Arrays.equals(next.lesson("aula101"),lesson));
+            int beforeReopen=f.requests.size();
+            CatalogDiscovery.Publication restored=new CatalogDiscovery(f).loadPublication(new CatalogCache(root,key.getPublic(),9));
+            check(restored!=null && restored.revision.equals(B) && restored.catalog.state.generation==11);
+            check(f.requests.size()==beforeReopen);
+            check(Arrays.equals(restored.lesson("aula101"),lesson));
+            check(f.requests.get(f.requests.size()-1).equals(tb.uri("modules/aula101.json")));
             f.files.put(tb.uri("modules/aula101.json"),bytes("damaged lesson"));
             reject(() -> next.lesson("aula101"));
             f.pointer(A);
