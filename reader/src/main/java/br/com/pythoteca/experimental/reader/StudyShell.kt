@@ -39,14 +39,15 @@ private val disciplines = listOf(
 )
 
 @Composable
-internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit) {
+internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit, publication: br.com.pythoteca.experimental.reader.catalog.CatalogDiscovery.Publication? = null) {
     var screen by rememberSaveable { mutableStateOf(Destination.HOME.name) }
     var dark by rememberSaveable { mutableStateOf(true) }
     var discipline by rememberSaveable { mutableStateOf("") }
+    var lessonId by remember(publication) { mutableStateOf("") }
     val destination = Destination.valueOf(screen)
-    fun go(to: Destination) { discipline = ""; screen = to.name }
+    fun go(to: Destination) { lessonId = ""; discipline = ""; screen = to.name }
     BackHandler(destination != Destination.HOME) {
-        if (discipline.isNotEmpty()) discipline = "" else go(Destination.HOME)
+        if (lessonId.isNotEmpty()) lessonId = "" else if (discipline.isNotEmpty()) discipline = "" else go(Destination.HOME)
     }
     MaterialTheme(colorScheme = if (dark) Night else Day) {
         val colors = MaterialTheme.colorScheme
@@ -58,12 +59,14 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("PYTHOTECA", style = MaterialTheme.typography.titleLarge, color = colors.primary)
-                if (destination != Destination.HOME) {
+                if (destination != Destination.HOME && lessonId.isEmpty()) {
                     TextButton(onClick = {
                         if (discipline.isNotEmpty()) discipline = "" else go(Destination.HOME)
                     }) { Text(if (discipline.isNotEmpty()) "Voltar à biblioteca" else "Voltar ao início") }
                 }
-                key(screen, discipline) {
+                if (destination == Destination.LIBRARY && lessonId.isNotEmpty()) {
+                    Box(Modifier.weight(1f)) { LessonReader(publication, lessonId) { lessonId = "" } }
+                } else key(screen, discipline) {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         when (destination) {
@@ -87,9 +90,16 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                             Destination.LIBRARY -> {
                                 Text(if (discipline.isEmpty()) "Biblioteca por disciplina" else discipline,
                                     style = MaterialTheme.typography.headlineSmall)
-                                Text("Catálogo ainda não conectado. Nenhuma aula disponível nesta versão.")
+                                if (publication == null) Text("Catálogo ainda não conectado. Nenhuma aula disponível nesta versão.")
                                 if (discipline.isEmpty()) disciplines.forEach { name ->
                                     OutlinedButton(onClick = { discipline = name }, modifier = Modifier.fillMaxWidth()) { Text(name) }
+                                } else if (publication != null) {
+                                    val code = listOf("arquitetura", "portugol", "java", "sistemas_operacionais", "ti", "modelagem_dados", "python").getOrNull(disciplines.indexOf(discipline))
+                                    val lessons = publication.catalog.lessons.filter { it.discipline == code }
+                                    if (lessons.isEmpty()) Text("Nenhuma aula disponível nesta disciplina.")
+                                    lessons.forEach { item ->
+                                        OutlinedButton(onClick = { lessonId = item.id }, modifier = Modifier.fillMaxWidth()) { Text(item.title) }
+                                    }
                                 }
                             }
                             Destination.TRAIL -> PendingPanel("Trilha de estudos", "O percurso será calculado a partir das aulas verificadas e do seu progresso. Nenhuma sessão disponível ainda.")
