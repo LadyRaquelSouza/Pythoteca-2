@@ -54,6 +54,7 @@ internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
                     Text(if (exercise.required) "Essencial" else "Opcional")
                     Text(exercise.prompt)
                     if (exercise.mode == StudyLesson.Mode.QUIZ) {
+                        Text("Tentativas: ${attempt.count} · Acertos: ${attempt.correct}")
                         exercise.options.forEach { option ->
                             OutlinedButton(
                                 onClick = { attempt.answer = option.id; attempt.submitted = false; attempt.solution = false; save() },
@@ -88,10 +89,10 @@ internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
             if (exercise.mode == StudyLesson.Mode.QUIZ) {
                 if (attempt.submitted) Text(if (attempt.answer == exercise.answer) "Resposta correta" else "Resposta incorreta. Você pode tentar novamente.")
                 Button(enabled = attempt.answer.isNotEmpty() && !attempt.submitted, onClick = {
-                    attempt.submitted = true
-                    if (attempt.count < Int.MAX_VALUE) attempt.count++
-                    if (attempt.answer == exercise.answer && attempt.correct < attempt.count) attempt.correct++
-                    save()
+                    val next = store.submitQuiz(lesson.id, exercise.id, attempt.answer, attempt.answer == exercise.answer)
+                    attempt.submitted = next.submitted
+                    attempt.count = next.attempts
+                    attempt.correct = next.correct
                 }, modifier = Modifier.fillMaxWidth()) { Text("Conferir resposta") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
