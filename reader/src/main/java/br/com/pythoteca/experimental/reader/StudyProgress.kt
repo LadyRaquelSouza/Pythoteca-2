@@ -23,25 +23,46 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
         edit.putString("write_receipt", java.util.UUID.randomUUID().toString()).commit()
 
     // Preserve the first invalid value per key, without logging student answers.
-    private fun <T> read(key: String, fallback: T, decode: (Any) -> T): T {
-        val raw = prefs.all[key] ?: return fallback
-        return try { decode(raw) } catch (_: Exception) {
+    private fun <T> read(key: String, fallback: T, decode: (String) -> T): T {
+        return try {
+            val raw = prefs.getString(key, null) ?: return fallback
+            decode(raw)
+        } catch (_: ClassCastException) {
+            preserveInvalid(key)
+            fallback
+        } catch (_: org.json.JSONException) {
+            preserveInvalid(key)
+            fallback
+        } catch (_: IllegalArgumentException) {
+            preserveInvalid(key)
+            fallback
+        }
+    }
+
+    private fun preserveInvalid(key: String) {
+        val raw = prefs.all[key] ?: return
+        run {
             synchronized(StudyProgress::class.java) {
                 val quarantine = "invalid:$key"
                 if (!prefs.contains(quarantine)) {
                     prefs.edit().putString(quarantine, raw.toString()).apply()
                 }
             }
-            fallback
         }
     }
+
+    private fun readInt(key: String): Int = try { prefs.getInt(key, 0) }
+        catch (_: ClassCastException) { preserveInvalid(key); 0 }
+
+    private fun readBoolean(key: String): Boolean = try { prefs.getBoolean(key, false) }
+        catch (_: ClassCastException) { preserveInvalid(key); false }
 
     fun hasRecoveryWarnings(): Boolean = prefs.all.keys.any { it.startsWith("invalid:") }
 
     private fun lessonKey(id: String, field: String) = "lesson:$id:$field"
 
     fun chapter(lesson: StudyLesson): Int =
-        read(lessonKey(lesson.id, "chapter"), 0) { it as Int }.coerceIn(0, lesson.chapters.lastIndex)
+        readInt(lessonKey(lesson.id, "chapter")).coerceIn(0, lesson.chapters.lastIndex)
 
     fun saveChapter(lesson: StudyLesson, index: Int) {
         require(index in lesson.chapters.indices)
@@ -57,9 +78,9 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
                 StudyLesson.Mode.TEXT -> record.reviewed && record.answer.isNotBlank()
             }
         }
-        val reading = read(lessonKey(lesson.id, "reading"), false) { it as Boolean }
+        val reading = readBoolean(lessonKey(lesson.id, "reading"))
         val completed = reading && done == essentials.size &&
-            read(lessonKey(lesson.id, "completed"), false) { it as Boolean }
+            readBoolean(lessonKey(lesson.id, "completed"))
         return LessonStatus(chapter(lesson), done, essentials.size, reading, completed)
     }
 
@@ -82,7 +103,9 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
 
     fun load(lesson: String, exercise: String): Record {
         return read(key(lesson, exercise), Record()) { raw ->
-            val json = JSONObject(raw as String)
+            val json = JSONObject(raw)
+            require(json.get("answer") is String && json.get("submitted") is Boolean &&
+                json.get("reviewed") is Boolean && json.get("attempts") is Int && json.get("correct") is Int)
             val value = Record(json.getString("answer"), json.getBoolean("submitted"),
                 json.getBoolean("reviewed"), json.getInt("attempts"), json.getInt("correct"))
             require(value.answer.length <= 8192 && value.attempts >= 0 && value.correct in 0..value.attempts)
@@ -98,10 +121,12 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
 
     fun history(lesson: String, exercise: String): List<QuizAttempt> {
         return read(historyKey(lesson, exercise), emptyList<QuizAttempt>()) { raw ->
-            val data = JSONArray(raw as String)
+            val data = JSONArray(raw)
             require(data.length() <= 50)
             (0 until data.length()).map { i ->
                 val item = data.getJSONObject(i)
+                require(item.get("answer") is String && item.get("correct") is Boolean &&
+                    (item.get("timestamp") is Long || item.get("timestamp") is Int))
                 val event = QuizAttempt(item.getString("answer"), item.getBoolean("correct"), item.getLong("timestamp"))
                 require(event.answer.isNotBlank() && event.answer.length <= 128 && event.timestamp > 0)
                 event
