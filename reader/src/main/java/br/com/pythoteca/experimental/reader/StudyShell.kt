@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -41,6 +42,8 @@ private val disciplines = listOf(
 @Composable
 internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit, publication: br.com.pythoteca.experimental.reader.catalog.CatalogDiscovery.Publication? = null,
     catalogStatus: String = "", catalogBusy: Boolean = false, onRefreshCatalog: () -> Unit = {}) {
+    val context = LocalContext.current
+    val progressStore = remember(context) { StudyProgress(context) }
     var screen by rememberSaveable { mutableStateOf(Destination.HOME.name) }
     var dark by rememberSaveable { mutableStateOf(true) }
     var discipline by rememberSaveable { mutableStateOf("") }
@@ -117,6 +120,9 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                                     Text(if (dark) "Tema escuro" else "Tema claro")
                                     OutlinedButton(onClick = { dark = !dark }) { Text(if (dark) "Usar tema claro" else "Usar tema escuro") }
                                     Text("Progresso armazenado localmente neste aparelho. Backup e restauração ainda indisponíveis.")
+                                    if (progressStore.hasRecoveryWarnings()) {
+                                        Text("Alguns registros locais estavam inválidos. Os valores originais detectados foram preservados para recuperação futura.", color = colors.error)
+                                    }
                                 }
                             }
                         }
