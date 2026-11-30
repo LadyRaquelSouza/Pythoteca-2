@@ -53,10 +53,20 @@ public final class CatalogDiscovery {
             this.transport=transport;
         }
 
-        public byte[] lesson(String id) throws IOException {
+        /** Decode only bytes selected by this authenticated snapshot. */
+        public StudyLesson studyLesson(String id) throws IOException {
+            CatalogMetadata.Lesson item=metadata(id);
+            return StudyLesson.decode(item,transport.lesson(item));
+        }
+
+        private CatalogMetadata.Lesson metadata(String id) throws IOException {
             for (CatalogMetadata.Lesson item : catalog.lessons)
-                if (item.id.equals(id)) return transport.lesson(item);
+                if (item.id.equals(id)) return item;
             throw new IOException("Lesson not present in authenticated publication");
+        }
+
+        public byte[] lesson(String id) throws IOException {
+            return transport.lesson(metadata(id));
         }
     }
 }
