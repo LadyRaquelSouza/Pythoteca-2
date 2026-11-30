@@ -101,6 +101,11 @@ object ReaderInteractionCheck {
                 node("Resposta correta")
                 val restored = StudyProgress(context).load("aula101", "01")
                 check(restored.answer == "b" && restored.submitted && restored.attempts == 2 && restored.correct == 1)
+                val events = StudyProgress(context).history("aula101", "01")
+                check(events.size == 2 && events[0].answer == "a" && !events[0].correct &&
+                    events[1].answer == "b" && events[1].correct && events.all { it.timestamp > 0 })
+                check(StudyProgress(context).submitQuiz("aula101", "01", "b", true) == restored)
+                check(StudyProgress(context).history("aula101", "01") == events)
                 val draft = StudyProgress.Record(answer = "Resposta de teste", reviewed = true)
                 StudyProgress(context).save("aula101", "02", draft)
                 check(StudyProgress(context).load("aula101", "02") == draft)

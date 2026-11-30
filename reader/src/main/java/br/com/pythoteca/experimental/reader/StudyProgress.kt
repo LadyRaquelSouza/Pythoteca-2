@@ -3,6 +3,7 @@ package br.com.pythoteca.experimental.reader
 import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONObject
+import org.json.JSONArray
 import br.com.pythoteca.experimental.reader.catalog.StudyLesson
 
 /** Private local progress, independent of navigation mode. One record per stable ID pair. */
@@ -68,10 +69,40 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
             json.getBoolean("reviewed"), json.getInt("attempts"), json.getInt("correct"))
     }
 
+    data class QuizAttempt(val answer: String, val correct: Boolean, val timestamp: Long)
+
+    private fun historyKey(lesson: String, exercise: String) = "history:$lesson:$exercise"
+
+    fun history(lesson: String, exercise: String): List<QuizAttempt> {
+        val data = JSONArray(prefs.getString(historyKey(lesson, exercise), "[]") ?: "[]")
+        return (0 until data.length()).map { i ->
+            val item = data.getJSONObject(i)
+            QuizAttempt(item.getString("answer"), item.getBoolean("correct"), item.getLong("timestamp"))
+        }
+    }
+
+    /** Record and event share one preferences transaction. Keep the latest 50 events per exercise. */
+    fun submitQuiz(lesson: String, exercise: String, answer: String, correct: Boolean): Record {
+        val previous = load(lesson, exercise)
+        if (previous.submitted && previous.answer == answer) return previous
+        val count = if (previous.attempts == Int.MAX_VALUE) Int.MAX_VALUE else previous.attempts + 1
+        val hits = if (correct && previous.correct < count) previous.correct + 1 else previous.correct
+        val next = previous.copy(answer = answer, submitted = true, reviewed = false, attempts = count, correct = hits)
+        val events = (history(lesson, exercise) + QuizAttempt(answer, correct, System.currentTimeMillis())).takeLast(50)
+        val array = JSONArray()
+        events.forEach { item ->
+            array.put(JSONObject().put("answer", item.answer).put("correct", item.correct).put("timestamp", item.timestamp))
+        }
+        prefs.edit().putString(key(lesson, exercise), encode(next))
+            .putString(historyKey(lesson, exercise), array.toString()).apply()
+        return next
+    }
+
+    private fun encode(value: Record): String =
+        JSONObject().put("answer", value.answer).put("submitted", value.submitted)
+            .put("reviewed", value.reviewed).put("attempts", value.attempts).put("correct", value.correct).toString()
+
     fun save(lesson: String, exercise: String, value: Record) {
-        val json = JSONObject().put("answer", value.answer).put("submitted", value.submitted)
-            .put("reviewed", value.reviewed).put("attempts", value.attempts).put("correct", value.correct)
-        val edit = prefs.edit().putString(key(lesson, exercise), json.toString())
-        edit.apply()
+        prefs.edit().putString(key(lesson, exercise), encode(value)).apply()
     }
 }
