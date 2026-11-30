@@ -1,0 +1,88 @@
+package br.com.pythoteca.experimental.reader
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import br.com.pythoteca.experimental.reader.catalog.StudyLesson
+
+private class Attempt {
+    var answer by mutableStateOf("")
+    var submitted by mutableStateOf(false)
+    var hint by mutableStateOf(false)
+    var solution by mutableStateOf(false)
+    var reviewed by mutableStateOf(false)
+}
+
+@Composable
+internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
+    var includeOptional by remember(lesson) { mutableStateOf(false) }
+    val attempts = remember(lesson) { mutableStateMapOf<String, Attempt>() }
+    val items = if (includeOptional) lesson.exercises else lesson.exercises.filter { it.required }
+    var index by remember(lesson, includeOptional) { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = onBack) { Text("Voltar aos capítulos") }
+        Text("Exercícios", style = MaterialTheme.typography.headlineSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !includeOptional, onClick = { includeOptional = false }, label = { Text("Essenciais") })
+            FilterChip(selected = includeOptional, onClick = { includeOptional = true }, label = { Text("Todos") })
+        }
+        Text("Sessão atual · respostas não salvas")
+        if (items.isEmpty()) {
+            Text("Nenhum exercício neste grupo.")
+        } else {
+            val exercise = items[index]
+            val attempt = attempts.getOrPut(exercise.id) { Attempt() }
+            Text("Exercício ${index + 1} de ${items.size}")
+            key(exercise.id) {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(exercise.title, style = MaterialTheme.typography.titleMedium)
+                    Text(if (exercise.required) "Essencial" else "Opcional")
+                    Text(exercise.prompt)
+                    if (exercise.mode == StudyLesson.Mode.QUIZ) {
+                        exercise.options.forEach { option ->
+                            OutlinedButton(
+                                onClick = { attempt.answer = option.id; attempt.submitted = false; attempt.solution = false },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text((if (attempt.answer == option.id) "● " else "○ ") + option.text) }
+                        }
+                        Button(enabled = attempt.answer.isNotEmpty(), onClick = { attempt.submitted = true }) { Text("Conferir resposta") }
+                        if (attempt.submitted) {
+                            Text(if (attempt.answer == exercise.answer) "Resposta correta" else "Resposta incorreta. Você pode tentar novamente.")
+                            if (attempt.answer == exercise.answer && exercise.explanation.isNotBlank()) Text(exercise.explanation)
+                        }
+                    } else {
+                        OutlinedTextField(value = attempt.answer, onValueChange = {
+                            attempt.answer = it.take(8192); attempt.reviewed = false
+                        }, label = { Text("Sua resposta") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+                        Text("Resposta livre: compare sua resposta com a solução. Não há correção automática.")
+                    }
+                    if (exercise.hint.isNotBlank()) {
+                        TextButton(onClick = { attempt.hint = !attempt.hint }) { Text(if (attempt.hint) "Ocultar pista" else "Ver pista") }
+                        if (attempt.hint) Text(exercise.hint)
+                    }
+                    TextButton(onClick = { attempt.solution = !attempt.solution }) { Text(if (attempt.solution) "Ocultar solução" else "Ver solução") }
+                    if (attempt.solution) {
+                        if (exercise.mode == StudyLesson.Mode.QUIZ) {
+                            Text("Alternativa correta: " + exercise.options.first { it.id == exercise.answer }.text)
+                        }
+                        if (exercise.solution.isNotBlank()) Text(exercise.solution)
+                        if (exercise.explanation.isNotBlank()) Text(exercise.explanation)
+                        if (exercise.mode == StudyLesson.Mode.TEXT) {
+                            OutlinedButton(enabled = attempt.answer.isNotBlank(), onClick = { attempt.reviewed = true }) { Text("Marcar como revisado") }
+                        }
+                    }
+                    if (attempt.reviewed) Text("Resposta revisada nesta sessão")
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { index-- }, enabled = index > 0, modifier = Modifier.weight(1f)) { Text("Anterior") }
+                Button(onClick = { index++ }, enabled = index < items.lastIndex, modifier = Modifier.weight(1f)) { Text("Próximo") }
+            }
+        }
+    }
+}
