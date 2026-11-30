@@ -30,12 +30,13 @@ internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
             FilterChip(selected = !includeOptional, onClick = { includeOptional = false }, label = { Text("Essenciais") })
             FilterChip(selected = includeOptional, onClick = { includeOptional = true }, label = { Text("Todos") })
         }
-        Text("Sessão atual · respostas não salvas")
+        Text("Sessão atual · respostas não salvas", style = MaterialTheme.typography.labelSmall)
         if (items.isEmpty()) {
             Text("Nenhum exercício neste grupo.")
         } else {
             val exercise = items[index]
-            val attempt = attempts.getOrPut(exercise.id) { Attempt() }
+            val attempt = remember(exercise.id) { attempts[exercise.id] ?: Attempt() }
+            LaunchedEffect(exercise.id) { attempts[exercise.id] = attempt }
             Text("Exercício ${index + 1} de ${items.size}")
             key(exercise.id) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -50,11 +51,7 @@ internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text((if (attempt.answer == option.id) "● " else "○ ") + option.text) }
                         }
-                        Button(enabled = attempt.answer.isNotEmpty(), onClick = { attempt.submitted = true }) { Text("Conferir resposta") }
-                        if (attempt.submitted) {
-                            Text(if (attempt.answer == exercise.answer) "Resposta correta" else "Resposta incorreta. Você pode tentar novamente.")
-                            if (attempt.answer == exercise.answer && exercise.explanation.isNotBlank()) Text(exercise.explanation)
-                        }
+                        if (attempt.submitted && attempt.answer == exercise.answer && exercise.explanation.isNotBlank()) Text(exercise.explanation)
                     } else {
                         OutlinedTextField(value = attempt.answer, onValueChange = {
                             attempt.answer = it.take(8192); attempt.reviewed = false
@@ -78,6 +75,10 @@ internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
                     }
                     if (attempt.reviewed) Text("Resposta revisada nesta sessão")
                 }
+            }
+            if (exercise.mode == StudyLesson.Mode.QUIZ) {
+                if (attempt.submitted) Text(if (attempt.answer == exercise.answer) "Resposta correta" else "Resposta incorreta. Você pode tentar novamente.")
+                Button(enabled = attempt.answer.isNotEmpty(), onClick = { attempt.submitted = true }, modifier = Modifier.fillMaxWidth()) { Text("Conferir resposta") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { index-- }, enabled = index > 0, modifier = Modifier.weight(1f)) { Text("Anterior") }
