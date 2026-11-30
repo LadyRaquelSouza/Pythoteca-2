@@ -15,7 +15,7 @@ object ReaderInteractionCheck {
             try {
                 instrumentation.runOnMainSync { activity.showStudy(fixture.publication) }
                 instrumentation.waitForIdleSync()
-                fun node(label: String): AccessibilityNodeInfo {
+                fun node(label: String, actionable: Boolean = false): AccessibilityNodeInfo {
                     val deadline = SystemClock.elapsedRealtime() + 20000
                     var diagnostic = "no active window"
                     var scrolls = 0
@@ -35,7 +35,14 @@ object ReaderInteractionCheck {
                         val found = nodes.firstOrNull {
                             it.isVisibleToUser && (it.text?.toString() == label || it.contentDescription?.toString() == label)
                         }
-                        if (found != null) return found
+                        if (found != null) {
+                            if (!actionable) return found
+                            var candidate: AccessibilityNodeInfo? = found
+                            while (candidate != null) {
+                                if (candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable) return candidate
+                                candidate = candidate.parent
+                            }
+                        }
                         if (++polls % 5 == 0 && scrolls < 8) {
                             val scroll = nodes.firstOrNull { it.isVisibleToUser && it.isScrollable }
                             if (scroll != null) {
@@ -50,12 +57,12 @@ object ReaderInteractionCheck {
                     error("Reader UI missing: $label; $diagnostic")
                 }
                 fun click(label: String) {
-                    var n: AccessibilityNodeInfo? = node(label)
-                    while (n != null) {
-                        if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
-                        n = n.parent
+                    instrumentation.waitForIdleSync()
+                    val n = node(label, actionable = true)
+                    check(n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        "Reader UI rejected click: $label; enabled=${n.isEnabled}; clickable=${n.isClickable}"
                     }
-                    error("Reader UI not clickable: $label")
+                    instrumentation.waitForIdleSync()
                 }
                 click("Biblioteca")
                 click("Arquitetura de Computadores")
@@ -74,9 +81,11 @@ object ReaderInteractionCheck {
                 click("Abrir exercícios")
                 node("Exercício 1 de 1")
                 click("○ Alternativa errada")
+                node("● Alternativa errada")
                 click("Conferir resposta")
                 node("Resposta incorreta. Você pode tentar novamente.")
                 click("○ Alternativa certa")
+                node("● Alternativa certa")
                 click("Conferir resposta")
                 node("Resposta correta")
                 click("Todos")
