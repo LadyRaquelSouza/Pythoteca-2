@@ -111,7 +111,7 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                                 StudyPanel {
                                     Text(if (dark) "Tema escuro" else "Tema claro")
                                     OutlinedButton(onClick = { dark = !dark }) { Text(if (dark) "Usar tema claro" else "Usar tema escuro") }
-                                    Text("Sem progresso ou dados de estudos armazenados nesta versão.")
+                                    Text("Progresso armazenado localmente neste aparelho. Backup e restauração ainda indisponíveis.")
                                 }
                             }
                         }
