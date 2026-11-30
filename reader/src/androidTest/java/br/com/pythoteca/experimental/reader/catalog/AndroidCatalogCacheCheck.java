@@ -71,9 +71,34 @@ public class AndroidCatalogCacheCheck {
             } finally { pool.shutdownNow(); }
             check(cache.load().state.generation==12);
             rejects(() -> new CatalogCache(root,key.getPublic(),13).load());
+            String a="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            String b="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            check(cache.loadStored().revision==null);
+            check(cache.install(a,m12,s12,INDEX).revision.equals(a));
+            check(new CatalogCache(root,key.getPublic(),9).loadStored().revision.equals(a));
+            check(cache.install(m12,s12,INDEX).state.generation==12);
+            check(cache.loadStored().revision.equals(a));
+            try { before.install(b,m12,s12,INDEX); throw new AssertionError(); }
+            catch(CatalogCache.CommitUncertainException e) { throw new AssertionError(e); }
+            catch(IOException expected) {}
+            check(cache.loadStored().revision.equals(a));
+            try { after.install(b,m12,s12,INDEX); throw new AssertionError(); }
+            catch(CatalogCache.CommitUncertainException expected) {}
+            check(cache.loadStored().revision.equals(b));
+            rejects(() -> cache.install(a,m11,s11,INDEX));
+            rejects(() -> cache.install("../bad",m12,s12,INDEX));
+            check(cache.loadStored().revision.equals(b));
+            byte[] saved=Files.readAllBytes(root.resolve("catalog.snapshot"));
+            byte[] invalid=saved.clone(); invalid[8]='g';
+            Files.write(root.resolve("catalog.snapshot"),invalid);
+            try { cache.loadStored(); throw new AssertionError(); } catch(IOException expected) {}
+            Files.write(root.resolve("catalog.snapshot"),saved);
+            byte[] m13=manifest(13,INDEX),s13=sign(key,m13);
+            cache.install(m13,s13,INDEX);
+            check(cache.loadStored().revision==null && cache.load().state.generation==13);
             Files.write(root.resolve("catalog.snapshot"),new byte[]{1,2,3});
             try { cache.load(); throw new AssertionError(); } catch(IOException expected) {}
-            try { cache.install(m12,s12,INDEX); throw new AssertionError(); } catch(IOException expected) {}
+            try { cache.install(m13,s13,INDEX); throw new AssertionError(); } catch(IOException expected) {}
             check(Files.size(root.resolve("catalog.snapshot"))==3);
             android.util.Log.i("PythotecaProbe","CATALOG_ANDROID_CACHE_OK");
         } finally {

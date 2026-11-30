@@ -37,7 +37,7 @@ public final class CatalogTransport {
         byte[] manifest = get("manifest.bin", CatalogTrust.MANIFEST_BYTES, true);
         byte[] signature = get("manifest.sig", CatalogTrust.SIGNATURE_BYTES, true);
         byte[] index = get("modules/index.json", CatalogJson.MAX_INDEX_BYTES, false);
-        return cache.install(manifest,signature,index);
+        return cache.install(revision,manifest,signature,index).catalog;
     }
 
     /** Call only with lesson metadata from an authenticated catalog. */

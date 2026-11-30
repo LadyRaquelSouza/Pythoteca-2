@@ -34,6 +34,13 @@ public final class CatalogDiscovery {
         return new Publication(rev,verified,transport);
     }
 
+    /** Reopen authenticated local metadata without network; lessons still require verified bytes. */
+    public synchronized Publication loadPublication(CatalogCache cache) throws IOException {
+        CatalogCache.Stored stored=Objects.requireNonNull(cache).loadStored();
+        if(stored==null || stored.revision==null) return null;
+        return new Publication(stored.revision,stored.catalog,new CatalogTransport(stored.revision,fetcher));
+    }
+
     /** In-memory handle to one authenticated snapshot; never accept arbitrary lesson paths. */
     public static final class Publication {
         public final String revision;
