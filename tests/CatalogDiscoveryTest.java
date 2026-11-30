@@ -46,7 +46,7 @@ public final class CatalogDiscoveryTest {
         try {
             KeyPairGenerator gen=KeyPairGenerator.getInstance("RSA"); gen.initialize(3072);
             KeyPair key=gen.generateKeyPair();
-            byte[] lesson=bytes("fixture lesson");
+            byte[] lesson=bytes("{\"schema_version\":2,\"id\":\"aula101\",\"discipline\":\"arquitetura\",\"title\":\"Fixture\",\"subtitle\":\"Test\",\"objectives\":\"o\",\"source\":\"s\",\"chapters\":[{\"title\":\"c\",\"text\":\"t\",\"example\":\"e\"}],\"exercises\":[]}");
             String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(lesson));
             byte[] index=bytes("{\"schema_version\":2,\"lessons\":[{\"id\":\"aula101\",\"title\":\"Fixture\",\"subtitle\":\"Test\",\"discipline\":\"arquitetura\",\"sha256\":\""+hash+"\",\"bytes\":"+lesson.length+"}]}");
             Fixture f=new Fixture();
@@ -62,6 +62,7 @@ public final class CatalogDiscoveryTest {
                 ta.uri("manifest.sig"),ta.uri("modules/index.json"))));
             f.pointer(B);
             check(Arrays.equals(first.lesson("aula101"),lesson));
+            check(first.studyLesson("aula101").chapters.get(0).text.equals("t"));
             check(f.requests.get(f.requests.size()-1).equals(ta.uri("modules/aula101.json")));
             int count=f.requests.size();
             reject(() -> first.lesson("../manifest.bin"));
@@ -74,9 +75,14 @@ public final class CatalogDiscoveryTest {
             check(restored!=null && restored.revision.equals(B) && restored.catalog.state.generation==11);
             check(f.requests.size()==beforeReopen);
             check(Arrays.equals(restored.lesson("aula101"),lesson));
+            check(restored.studyLesson("aula101").id.equals("aula101"));
             check(f.requests.get(f.requests.size()-1).equals(tb.uri("modules/aula101.json")));
             f.files.put(tb.uri("modules/aula101.json"),bytes("damaged lesson"));
             reject(() -> next.lesson("aula101"));
+            reject(() -> next.studyLesson("aula101"));
+            int denied=f.requests.size();
+            reject(() -> next.studyLesson("../manifest.bin"));
+            check(f.requests.size()==denied);
             f.pointer(A);
             reject(() -> discovery.refresh(cache));
             check(cache.load().state.generation==11);
