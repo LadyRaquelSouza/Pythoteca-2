@@ -8,6 +8,9 @@ import br.com.pythoteca.experimental.reader.catalog.ReaderFixture
 
 object ReaderInteractionCheck {
     @JvmStatic fun run(instrumentation: Instrumentation) {
+        val context = instrumentation.targetContext
+        val prefs = context.getSharedPreferences("study_progress_v1", android.content.Context.MODE_PRIVATE)
+        check(prefs.edit().clear().commit())
         ReaderFixture(instrumentation.targetContext).use { fixture ->
             val activity = instrumentation.startActivitySync(
                 Intent(instrumentation.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -94,11 +97,21 @@ object ReaderInteractionCheck {
                 node("Questão discursiva")
                 click("Voltar aos capítulos")
                 node("Capítulo 1 de 2")
+                click("Abrir exercícios")
+                node("Resposta correta")
+                val restored = StudyProgress(context).load("aula101", "01")
+                check(restored.answer == "b" && restored.submitted && restored.attempts == 2 && restored.correct == 1)
+                val draft = StudyProgress.Record(answer = "Resposta de teste", reviewed = true)
+                StudyProgress(context).save("aula101", "02", draft)
+                check(StudyProgress(context).load("aula101", "02") == draft)
+                check(StudyProgress(context).load("aula102", "02") == StudyProgress.Record())
+                click("Voltar aos capítulos")
                 click("Voltar às aulas")
                 node("Aula sintética")
                 android.util.Log.i("PythotecaProbe", "STUDY_READER_UI_OK")
             } finally {
                 instrumentation.runOnMainSync { activity.finish() }
+                check(prefs.edit().clear().commit())
             }
         }
     }
