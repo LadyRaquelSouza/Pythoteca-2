@@ -72,11 +72,6 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
         val json = JSONObject().put("answer", value.answer).put("submitted", value.submitted)
             .put("reviewed", value.reviewed).put("attempts", value.attempts).put("correct", value.correct)
         val edit = prefs.edit().putString(key(lesson, exercise), json.toString())
-        val prior = load(lesson, exercise)
-        if ((prior.submitted && (!value.submitted || prior.answer != value.answer)) ||
-            (prior.reviewed && (!value.reviewed || prior.answer != value.answer))) {
-            edit.putBoolean(lessonKey(lesson, "completed"), false)
-        }
         edit.apply()
     }
 }
