@@ -22,10 +22,26 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     private fun confirm(edit: SharedPreferences.Editor): Boolean =
         edit.putString("write_receipt", java.util.UUID.randomUUID().toString()).commit()
 
+    // Preserve the first invalid value per key, without logging student answers.
+    private fun <T> read(key: String, fallback: T, decode: (Any) -> T): T {
+        val raw = prefs.all[key] ?: return fallback
+        return try { decode(raw) } catch (_: Exception) {
+            synchronized(StudyProgress::class.java) {
+                val quarantine = "invalid:$key"
+                if (!prefs.contains(quarantine)) {
+                    prefs.edit().putString(quarantine, raw.toString()).apply()
+                }
+            }
+            fallback
+        }
+    }
+
+    fun hasRecoveryWarnings(): Boolean = prefs.all.keys.any { it.startsWith("invalid:") }
+
     private fun lessonKey(id: String, field: String) = "lesson:$id:$field"
 
     fun chapter(lesson: StudyLesson): Int =
-        prefs.getInt(lessonKey(lesson.id, "chapter"), 0).coerceIn(0, lesson.chapters.lastIndex)
+        read(lessonKey(lesson.id, "chapter"), 0) { it as Int }.coerceIn(0, lesson.chapters.lastIndex)
 
     fun saveChapter(lesson: StudyLesson, index: Int) {
         require(index in lesson.chapters.indices)
@@ -41,9 +57,9 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
                 StudyLesson.Mode.TEXT -> record.reviewed && record.answer.isNotBlank()
             }
         }
-        val reading = prefs.getBoolean(lessonKey(lesson.id, "reading"), false)
+        val reading = read(lessonKey(lesson.id, "reading"), false) { it as Boolean }
         val completed = reading && done == essentials.size &&
-            prefs.getBoolean(lessonKey(lesson.id, "completed"), false)
+            read(lessonKey(lesson.id, "completed"), false) { it as Boolean }
         return LessonStatus(chapter(lesson), done, essentials.size, reading, completed)
     }
 
@@ -65,10 +81,15 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     private fun key(lesson: String, exercise: String) = "$lesson:$exercise"
 
     fun load(lesson: String, exercise: String): Record {
-        val raw = prefs.getString(key(lesson, exercise), null) ?: return Record()
-        val json = JSONObject(raw)
-        return Record(json.getString("answer"), json.getBoolean("submitted"),
-            json.getBoolean("reviewed"), json.getInt("attempts"), json.getInt("correct"))
+        return read(key(lesson, exercise), Record()) { raw ->
+            val json = JSONObject(raw as String)
+            val value = Record(json.getString("answer"), json.getBoolean("submitted"),
+                json.getBoolean("reviewed"), json.getInt("attempts"), json.getInt("correct"))
+            require(value.answer.length <= 8192 && value.attempts >= 0 && value.correct in 0..value.attempts)
+            require(!value.submitted || (value.answer.isNotBlank() && value.attempts > 0))
+            require(!value.reviewed || value.answer.isNotBlank())
+            value
+        }
     }
 
     data class QuizAttempt(val answer: String, val correct: Boolean, val timestamp: Long)
@@ -76,10 +97,15 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     private fun historyKey(lesson: String, exercise: String) = "history:$lesson:$exercise"
 
     fun history(lesson: String, exercise: String): List<QuizAttempt> {
-        val data = JSONArray(prefs.getString(historyKey(lesson, exercise), "[]") ?: "[]")
-        return (0 until data.length()).map { i ->
-            val item = data.getJSONObject(i)
-            QuizAttempt(item.getString("answer"), item.getBoolean("correct"), item.getLong("timestamp"))
+        return read(historyKey(lesson, exercise), emptyList<QuizAttempt>()) { raw ->
+            val data = JSONArray(raw as String)
+            require(data.length() <= 50)
+            (0 until data.length()).map { i ->
+                val item = data.getJSONObject(i)
+                val event = QuizAttempt(item.getString("answer"), item.getBoolean("correct"), item.getLong("timestamp"))
+                require(event.answer.isNotBlank() && event.answer.length <= 128 && event.timestamp > 0)
+                event
+            }
         }
     }
 
@@ -88,20 +114,24 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
         val previous = load(lesson, exercise)
         if (previous.submitted && previous.answer == answer) {
             if (!confirm(prefs.edit().putString(key(lesson, exercise), encode(previous))
-                .putString(historyKey(lesson, exercise), prefs.getString(historyKey(lesson, exercise), "[]")))) throw java.io.IOException("Progress write failed")
+                .putString(historyKey(lesson, exercise), encodeHistory(history(lesson, exercise))))) throw java.io.IOException("Progress write failed")
             return previous
         }
         val count = if (previous.attempts == Int.MAX_VALUE) Int.MAX_VALUE else previous.attempts + 1
         val hits = if (correct && previous.correct < count) previous.correct + 1 else previous.correct
         val next = previous.copy(answer = answer, submitted = true, reviewed = false, attempts = count, correct = hits)
         val events = (history(lesson, exercise) + QuizAttempt(answer, correct, System.currentTimeMillis())).takeLast(50)
+        if (!confirm(prefs.edit().putString(key(lesson, exercise), encode(next))
+            .putString(historyKey(lesson, exercise), encodeHistory(events)))) throw java.io.IOException("Progress write failed")
+        return next
+    }
+
+    private fun encodeHistory(events: List<QuizAttempt>): String {
         val array = JSONArray()
         events.forEach { item ->
             array.put(JSONObject().put("answer", item.answer).put("correct", item.correct).put("timestamp", item.timestamp))
         }
-        if (!confirm(prefs.edit().putString(key(lesson, exercise), encode(next))
-            .putString(historyKey(lesson, exercise), array.toString()))) throw java.io.IOException("Progress write failed")
-        return next
+        return array.toString()
     }
 
     private fun encode(value: Record): String =
