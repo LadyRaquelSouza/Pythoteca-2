@@ -15,9 +15,11 @@ object ReaderInteractionCheck {
             try {
                 instrumentation.runOnMainSync { activity.showStudy(fixture.publication) }
                 instrumentation.waitForIdleSync()
-                fun node(label: String): AccessibilityNodeInfo {
+                fun node(label: String, actionable: Boolean = false): AccessibilityNodeInfo {
                     val deadline = SystemClock.elapsedRealtime() + 20000
                     var diagnostic = "no active window"
+                    var scrolls = 0
+                    var polls = 0
                     while (SystemClock.elapsedRealtime() < deadline) {
                         val root = instrumentation.uiAutomation.rootInActiveWindow
                         val nodes = ArrayList<AccessibilityNodeInfo>()
@@ -33,18 +35,34 @@ object ReaderInteractionCheck {
                         val found = nodes.firstOrNull {
                             it.isVisibleToUser && (it.text?.toString() == label || it.contentDescription?.toString() == label)
                         }
-                        if (found != null) return found
+                        if (found != null) {
+                            if (!actionable) return found
+                            var candidate: AccessibilityNodeInfo? = found
+                            while (candidate != null) {
+                                if (candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable) return candidate
+                                candidate = candidate.parent
+                            }
+                        }
+                        if (++polls % 5 == 0 && scrolls < 8) {
+                            val scroll = nodes.firstOrNull { it.isVisibleToUser && it.isScrollable }
+                            if (scroll != null) {
+                                val action = if (scrolls < 4) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                                scroll.performAction(action)
+                                scrolls++
+                                SystemClock.sleep(350)
+                            }
+                        }
                         SystemClock.sleep(100)
                     }
                     error("Reader UI missing: $label; $diagnostic")
                 }
                 fun click(label: String) {
-                    var n: AccessibilityNodeInfo? = node(label)
-                    while (n != null) {
-                        if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
-                        n = n.parent
+                    instrumentation.waitForIdleSync()
+                    val n = node(label, actionable = true)
+                    check(n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        "Reader UI rejected click: $label; enabled=${n.isEnabled}; clickable=${n.isClickable}"
                     }
-                    error("Reader UI not clickable: $label")
+                    instrumentation.waitForIdleSync()
                 }
                 click("Biblioteca")
                 click("Arquitetura de Computadores")
@@ -59,6 +77,22 @@ object ReaderInteractionCheck {
                 node("Capítulo 2 de 2")
                 node("Segundo capítulo")
                 click("Anterior")
+                node("Capítulo 1 de 2")
+                click("Abrir exercícios")
+                node("Exercício 1 de 1")
+                click("○ Alternativa errada")
+                node("● Alternativa errada")
+                click("Conferir resposta")
+                node("Resposta incorreta. Você pode tentar novamente.")
+                click("○ Alternativa certa")
+                node("● Alternativa certa")
+                click("Conferir resposta")
+                node("Resposta correta")
+                click("Todos")
+                node("Exercício 1 de 2")
+                click("Próximo")
+                node("Questão discursiva")
+                click("Voltar aos capítulos")
                 node("Capítulo 1 de 2")
                 click("Voltar às aulas")
                 node("Aula sintética")

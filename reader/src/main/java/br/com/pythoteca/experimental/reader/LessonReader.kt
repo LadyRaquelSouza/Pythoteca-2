@@ -26,6 +26,7 @@ internal fun LessonReader(publication: CatalogDiscovery.Publication?, lessonId: 
     var state by remember(publication, lessonId) { mutableStateOf<ReadingState>(ReadingState.Loading) }
     var retry by remember(publication, lessonId) { mutableIntStateOf(0) }
     var chapter by remember(publication, lessonId) { mutableIntStateOf(0) }
+    var exercises by remember(publication, lessonId) { mutableStateOf(false) }
     LaunchedEffect(publication, lessonId, retry) {
         state = ReadingState.Loading
         state = if (publication == null) ReadingState.Unavailable else try {
@@ -37,6 +38,12 @@ internal fun LessonReader(publication: CatalogDiscovery.Publication?, lessonId: 
         } catch (_: IllegalArgumentException) {
             ReadingState.Failed
         }
+    }
+    val ready = state as? ReadingState.Ready
+    if (exercises && ready != null) {
+        androidx.activity.compose.BackHandler { exercises = false }
+        LessonExercises(ready.lesson) { exercises = false }
+        return
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = onBack) { Text("Voltar às aulas") }
@@ -70,6 +77,9 @@ internal fun LessonReader(publication: CatalogDiscovery.Publication?, lessonId: 
                             Text(lesson.source)
                         }
                     }
+                }
+                if (lesson.exercises.isNotEmpty()) {
+                    OutlinedButton(onClick = { exercises = true }, modifier = Modifier.fillMaxWidth()) { Text("Abrir exercícios") }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { chapter-- }, enabled = chapter > 0, modifier = Modifier.weight(1f)) { Text("Anterior") }
