@@ -18,6 +18,8 @@ object ReaderInteractionCheck {
                 fun node(label: String): AccessibilityNodeInfo {
                     val deadline = SystemClock.elapsedRealtime() + 20000
                     var diagnostic = "no active window"
+                    var scrolls = 0
+                    var polls = 0
                     while (SystemClock.elapsedRealtime() < deadline) {
                         val root = instrumentation.uiAutomation.rootInActiveWindow
                         val nodes = ArrayList<AccessibilityNodeInfo>()
@@ -34,6 +36,15 @@ object ReaderInteractionCheck {
                             it.isVisibleToUser && (it.text?.toString() == label || it.contentDescription?.toString() == label)
                         }
                         if (found != null) return found
+                        if (++polls % 5 == 0 && scrolls < 8) {
+                            val scroll = nodes.firstOrNull { it.isVisibleToUser && it.isScrollable }
+                            if (scroll != null) {
+                                val action = if (scrolls < 4) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                                scroll.performAction(action)
+                                scrolls++
+                                SystemClock.sleep(350)
+                            }
+                        }
                         SystemClock.sleep(100)
                     }
                     error("Reader UI missing: $label; $diagnostic")
