@@ -83,7 +83,8 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     fun submitQuiz(lesson: String, exercise: String, answer: String, correct: Boolean): Record {
         val previous = load(lesson, exercise)
         if (previous.submitted && previous.answer == answer) {
-            if (!prefs.edit().putString(key(lesson, exercise), encode(previous)).commit()) throw java.io.IOException("Progress write failed")
+            if (!prefs.edit().putString(key(lesson, exercise), encode(previous))
+                .putString(historyKey(lesson, exercise), prefs.getString(historyKey(lesson, exercise), "[]")).commit()) throw java.io.IOException("Progress write failed")
             return previous
         }
         val count = if (previous.attempts == Int.MAX_VALUE) Int.MAX_VALUE else previous.attempts + 1
