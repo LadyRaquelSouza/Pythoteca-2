@@ -31,7 +31,7 @@ private val Day = lightColorScheme(
 )
 private enum class Destination(val label: String) {
     HOME("Início"), TRAIL("Trilha de estudos"), LIBRARY("Biblioteca"),
-    REVIEW("Revisão"), LAB("Laboratórios"), DATA("Dados e preferências")
+    MULTI("Multidisciplinas"), REVIEW("Revisão"), LAB("Laboratórios"), DATA("Dados e preferências")
 }
 private val disciplines = listOf(
     "Arquitetura de Computadores", "Lógica de Programação", "Java",
@@ -79,6 +79,7 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                                     }
                                 }
                                 OutlinedButton(onClick = { go(Destination.LIBRARY) }, modifier = Modifier.fillMaxWidth()) { Text("Biblioteca") }
+                                OutlinedButton(onClick = { go(Destination.MULTI) }, modifier = Modifier.fillMaxWidth()) { Text("Multidisciplinas") }
                                 OutlinedButton(onClick = { go(Destination.REVIEW) }, modifier = Modifier.fillMaxWidth()) { Text("Revisão") }
                                 OutlinedButton(onClick = { go(Destination.LAB) }, modifier = Modifier.fillMaxWidth()) { Text("Laboratórios") }
                                 OutlinedButton(onClick = { go(Destination.DATA) }, modifier = Modifier.fillMaxWidth()) { Text("Dados e preferências") }
@@ -92,6 +93,7 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                                 }
                             }
                             Destination.TRAIL -> PendingPanel("Trilha de estudos", "O percurso será calculado a partir das aulas verificadas e do seu progresso. Nenhuma sessão disponível ainda.")
+                            Destination.MULTI -> PendingPanel("Multidisciplinas", "Trilhas complementares que integram conhecimentos de várias disciplinas. O acervo ainda não está conectado.")
                             Destination.REVIEW -> PendingPanel("Revisão", "As atividades de revisão serão disponibilizadas após a integração do catálogo e do progresso.")
                             Destination.LAB -> PendingPanel("Laboratórios", "Os motores estão em validação. A execução de código do estudante ainda não está habilitada.")
                             Destination.DATA -> {
