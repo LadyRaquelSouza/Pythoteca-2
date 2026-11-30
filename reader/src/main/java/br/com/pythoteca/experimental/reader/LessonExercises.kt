@@ -8,6 +8,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import br.com.pythoteca.experimental.reader.catalog.StudyLesson
 
 private class Attempt(initial: StudyProgress.Record) {
@@ -26,16 +30,21 @@ internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
     var includeOptional by remember(lesson) { mutableStateOf(false) }
     val context = LocalContext.current
     val store = remember(context) { StudyProgress(context) }
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var writeError by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(busy || writeError) { }
     val items = if (includeOptional) lesson.exercises else lesson.exercises.filter { it.required }
     var index by remember(lesson, includeOptional) { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = onBack) { Text("Voltar aos capítulos") }
+        TextButton(enabled = !busy && !writeError, onClick = onBack) { Text("Voltar aos capítulos") }
         Text("Exercícios", style = MaterialTheme.typography.headlineSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !includeOptional, onClick = { includeOptional = false }, label = { Text("Essenciais") })
+            FilterChip(enabled = !busy && !writeError, selected = !includeOptional, onClick = { includeOptional = false }, label = { Text("Essenciais") })
             FilterChip(selected = includeOptional, onClick = { includeOptional = true }, label = { Text("Todos") })
         }
-        Text("Progresso salvo neste aparelho", style = MaterialTheme.typography.labelSmall)
+        if (writeError) Text("Falha ao gravar. Repita a confirmação.", color = MaterialTheme.colorScheme.error)
+        Text("Progresso local neste aparelho", style = MaterialTheme.typography.labelSmall)
         if (items.isEmpty()) {
             Text("Nenhum exercício neste grupo.")
         } else {
@@ -57,13 +66,14 @@ internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
                         Text("Tentativas: ${attempt.count} · Acertos: ${attempt.correct}")
                         exercise.options.forEach { option ->
                             OutlinedButton(
+                                enabled = !busy && !writeError,
                                 onClick = { attempt.answer = option.id; attempt.submitted = false; attempt.solution = false; save() },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text((if (attempt.answer == option.id) "● " else "○ ") + option.text) }
                         }
                         if (attempt.submitted && attempt.answer == exercise.answer && exercise.explanation.isNotBlank()) Text(exercise.explanation)
                     } else {
-                        OutlinedTextField(value = attempt.answer, onValueChange = {
+                        OutlinedTextField(enabled = !busy && !writeError, value = attempt.answer, onValueChange = {
                             attempt.answer = it.take(8192); attempt.reviewed = false; save()
                         }, label = { Text("Sua resposta") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
                         Text("Resposta livre: compare sua resposta com a solução. Não há correção automática.")
@@ -80,7 +90,20 @@ internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
                         if (exercise.solution.isNotBlank()) Text(exercise.solution)
                         if (exercise.explanation.isNotBlank()) Text(exercise.explanation)
                         if (exercise.mode == StudyLesson.Mode.TEXT) {
-                            OutlinedButton(enabled = attempt.answer.isNotBlank(), onClick = { attempt.reviewed = true; save() }) { Text("Marcar como revisado") }
+                            OutlinedButton(enabled = !busy && attempt.answer.isNotBlank(), onClick = {
+                                if (!busy) {
+                                    val record = attempt.record().copy(reviewed = true)
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            writeError = !withContext(Dispatchers.IO) { store.saveReviewed(lesson.id, exercise.id, record) }
+                                            if (!writeError) attempt.reviewed = true
+                                        } catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (_: Exception) { writeError = true }
+                                        finally { busy = false }
+                                    }
+                                }
+                            }) { Text("Marcar como revisado") }
                         }
                     }
                     if (attempt.reviewed) Text("Resposta revisada")
@@ -88,16 +111,27 @@ internal fun LessonExercises(lesson: StudyLesson, onBack: () -> Unit) {
             }
             if (exercise.mode == StudyLesson.Mode.QUIZ) {
                 if (attempt.submitted) Text(if (attempt.answer == exercise.answer) "Resposta correta" else "Resposta incorreta. Você pode tentar novamente.")
-                Button(enabled = attempt.answer.isNotEmpty() && !attempt.submitted, onClick = {
-                    val next = store.submitQuiz(lesson.id, exercise.id, attempt.answer, attempt.answer == exercise.answer)
-                    attempt.submitted = next.submitted
-                    attempt.count = next.attempts
-                    attempt.correct = next.correct
+                Button(enabled = !busy && attempt.answer.isNotEmpty() && !attempt.submitted, onClick = {
+                    if (!busy) {
+                        val answer = attempt.answer
+                        busy = true
+                        scope.launch {
+                            try {
+                                val next = withContext(Dispatchers.IO) { store.submitQuiz(lesson.id, exercise.id, answer, answer == exercise.answer) }
+                                attempt.submitted = next.submitted
+                                attempt.count = next.attempts
+                                attempt.correct = next.correct
+                                writeError = false
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { writeError = true }
+                            finally { busy = false }
+                        }
+                    }
                 }, modifier = Modifier.fillMaxWidth()) { Text("Conferir resposta") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { index-- }, enabled = index > 0, modifier = Modifier.weight(1f)) { Text("Anterior") }
-                Button(onClick = { index++ }, enabled = index < items.lastIndex, modifier = Modifier.weight(1f)) { Text("Próximo") }
+                OutlinedButton(onClick = { index-- }, enabled = !busy && !writeError && index > 0, modifier = Modifier.weight(1f)) { Text("Anterior") }
+                Button(onClick = { index++ }, enabled = !busy && !writeError && index < items.lastIndex, modifier = Modifier.weight(1f)) { Text("Próximo") }
             }
         }
     }

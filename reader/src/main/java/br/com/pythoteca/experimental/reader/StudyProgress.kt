@@ -18,6 +18,10 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     data class LessonStatus(val chapter: Int, val essentialDone: Int, val essentialTotal: Int,
         val readingDone: Boolean, val completed: Boolean)
 
+    // Force a new disk generation even when retrying values already changed in memory.
+    private fun confirm(edit: SharedPreferences.Editor): Boolean =
+        edit.putString("write_receipt", java.util.UUID.randomUUID().toString()).commit()
+
     private fun lessonKey(id: String, field: String) = "lesson:$id:$field"
 
     fun chapter(lesson: StudyLesson): Int =
@@ -43,22 +47,20 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
         return LessonStatus(chapter(lesson), done, essentials.size, reading, completed)
     }
 
-    fun markReading(lesson: StudyLesson, value: Boolean) {
+    fun markReading(lesson: StudyLesson, value: Boolean): Boolean {
         val edit = prefs.edit().putBoolean(lessonKey(lesson.id, "reading"), value)
         if (!value) edit.putBoolean(lessonKey(lesson.id, "completed"), false)
-        edit.apply()
+        return confirm(edit)
     }
 
     fun markCompleted(lesson: StudyLesson): Boolean {
         val state = status(lesson)
         if (!state.readingDone || state.essentialDone != state.essentialTotal) return false
-        prefs.edit().putBoolean(lessonKey(lesson.id, "completed"), true).apply()
-        return true
+        return confirm(prefs.edit().putBoolean(lessonKey(lesson.id, "completed"), true))
     }
 
-    fun reopen(lesson: StudyLesson) {
-        prefs.edit().putBoolean(lessonKey(lesson.id, "completed"), false).apply()
-    }
+    fun reopen(lesson: StudyLesson): Boolean =
+        confirm(prefs.edit().putBoolean(lessonKey(lesson.id, "completed"), false))
 
     private fun key(lesson: String, exercise: String) = "$lesson:$exercise"
 
@@ -84,7 +86,11 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     /** Record and event share one preferences transaction. Keep the latest 50 events per exercise. */
     fun submitQuiz(lesson: String, exercise: String, answer: String, correct: Boolean): Record {
         val previous = load(lesson, exercise)
-        if (previous.submitted && previous.answer == answer) return previous
+        if (previous.submitted && previous.answer == answer) {
+            if (!confirm(prefs.edit().putString(key(lesson, exercise), encode(previous))
+                .putString(historyKey(lesson, exercise), prefs.getString(historyKey(lesson, exercise), "[]")))) throw java.io.IOException("Progress write failed")
+            return previous
+        }
         val count = if (previous.attempts == Int.MAX_VALUE) Int.MAX_VALUE else previous.attempts + 1
         val hits = if (correct && previous.correct < count) previous.correct + 1 else previous.correct
         val next = previous.copy(answer = answer, submitted = true, reviewed = false, attempts = count, correct = hits)
@@ -93,14 +99,17 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
         events.forEach { item ->
             array.put(JSONObject().put("answer", item.answer).put("correct", item.correct).put("timestamp", item.timestamp))
         }
-        prefs.edit().putString(key(lesson, exercise), encode(next))
-            .putString(historyKey(lesson, exercise), array.toString()).apply()
+        if (!confirm(prefs.edit().putString(key(lesson, exercise), encode(next))
+            .putString(historyKey(lesson, exercise), array.toString()))) throw java.io.IOException("Progress write failed")
         return next
     }
 
     private fun encode(value: Record): String =
         JSONObject().put("answer", value.answer).put("submitted", value.submitted)
             .put("reviewed", value.reviewed).put("attempts", value.attempts).put("correct", value.correct).toString()
+
+    fun saveReviewed(lesson: String, exercise: String, value: Record): Boolean =
+        confirm(prefs.edit().putString(key(lesson, exercise), encode(value)))
 
     fun save(lesson: String, exercise: String, value: Record) {
         prefs.edit().putString(key(lesson, exercise), encode(value)).apply()
