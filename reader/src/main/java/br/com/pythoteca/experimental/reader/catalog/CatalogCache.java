@@ -12,32 +12,35 @@ import java.util.Objects;
 
 /** Dedicated private directory; callers must not modify its files directly. */
 public final class CatalogCache {
+    private static final byte[] BUNDLE_MAGIC = "PYTHBND1".getBytes(StandardCharsets.US_ASCII);
+    private static final int BUNDLE_OVERHEAD = 12 + 4096;
     private static final byte[] LOCATOR_MAGIC = "PYTHLOC1".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] LEGACY_MAGIC = "PYTHCAT2".getBytes(StandardCharsets.US_ASCII);
     private static final int LOCATOR_BYTES = 48;
     private static final int HEADER = CatalogTrust.MANIFEST_BYTES + CatalogTrust.SIGNATURE_BYTES;
-    private static final int MAX_BYTES = LOCATOR_BYTES + HEADER + CatalogJson.MAX_INDEX_BYTES;
+    private static final int MAX_BYTES = BUNDLE_OVERHEAD + LOCATOR_BYTES + HEADER + CatalogJson.MAX_INDEX_BYTES;
     private final Path directory, snapshot, lock;
     private final PublicKey key;
     private final long floor;
     private final byte[] floorDigest;
+    private final CatalogTrustBundle bundle;
     private final FaultHook hook;
 
     interface FaultHook { void run(boolean committed) throws IOException; }
 
     public CatalogCache(Path directory, PublicKey key, long floor) throws IOException {
-        this(directory,key,floor,null,committed -> {});
+        this(directory,key,floor,null,null,committed -> {});
     }
 
     CatalogCache(Path directory, PublicKey key, long floor, FaultHook hook) throws IOException {
-        this(directory,key,floor,null,hook);
+        this(directory,key,floor,null,null,hook);
     }
 
     public CatalogCache(Path directory, CatalogTrustBundle bundle) throws IOException {
-        this(directory,bundle.key,bundle.minimumGeneration,bundle.minimumDigest(),committed -> {});
+        this(directory,bundle.key,bundle.minimumGeneration,bundle.minimumDigest(),bundle,committed -> {});
     }
 
-    private CatalogCache(Path directory, PublicKey key, long floor, byte[] floorDigest, FaultHook hook) throws IOException {
+    private CatalogCache(Path directory, PublicKey key, long floor, byte[] floorDigest, CatalogTrustBundle bundle, FaultHook hook) throws IOException {
         if (floor <= 0) throw new IllegalArgumentException("Invalid trust floor");
         this.directory=Files.createDirectories(directory).toRealPath();
         this.snapshot=this.directory.resolve("catalog.snapshot");
@@ -45,6 +48,7 @@ public final class CatalogCache {
         this.key=Objects.requireNonNull(key);
         this.floor=floor;
         this.floorDigest=floorDigest==null?null:floorDigest.clone();
+        this.bundle=bundle;
         this.hook=Objects.requireNonNull(hook);
     }
 
@@ -58,9 +62,12 @@ public final class CatalogCache {
     public static final class Stored {
         public final String revision;
         public final CatalogTrust.Verified catalog;
-        private Stored(String revision,CatalogTrust.Verified catalog) {
+        private final boolean transition;
+        private Stored(String revision,CatalogTrust.Verified catalog) { this(revision,catalog,false); }
+        private Stored(String revision,CatalogTrust.Verified catalog,boolean transition) {
             this.revision=revision;
             this.catalog=catalog;
+            this.transition=transition;
         }
     }
 
@@ -73,7 +80,8 @@ public final class CatalogCache {
         synchronized(CatalogCache.class) {
             try(FileChannel channel=FileChannel.open(lock,StandardOpenOption.CREATE,StandardOpenOption.WRITE);
                 FileLock ignored=channel.lock()) {
-                return read();
+                Stored stored=read();
+                return stored!=null && stored.transition ? null : stored;
             }
         }
     }
@@ -95,12 +103,18 @@ public final class CatalogCache {
                 FileLock ignored=channel.lock()) {
                 Stored old=read();
                 CatalogTrust.Verified next=verify(old==null?null:old.catalog.state,m,s,i);
-                if(old!=null && old.catalog.state.generation==next.state.generation &&
+                if(old!=null && !old.transition && old.catalog.state.generation==next.state.generation &&
                         (revision==null || Objects.equals(revision,old.revision))) return old;
                 Path tmp=Files.createTempFile(directory,"catalog-",".pending");
                 boolean committed=false;
                 try {
                     try(FileChannel out=FileChannel.open(tmp,StandardOpenOption.WRITE)) {
+                        if(bundle!=null) {
+                            byte[] raw=bundle.encoded();
+                            write(out,BUNDLE_MAGIC);
+                            write(out,ByteBuffer.allocate(4).putInt(raw.length).array());
+                            write(out,raw);
+                        }
                         if(revision!=null) {
                             write(out,LOCATOR_MAGIC);
                             write(out,revision.getBytes(StandardCharsets.US_ASCII));
@@ -133,6 +147,22 @@ public final class CatalogCache {
             long size=channel.size();
             if(size<=HEADER || size>MAX_BYTES) throw new IOException("Invalid cached snapshot size");
             byte[] magic=new byte[8]; readFully(channel,magic);
+            CatalogTrustBundle prior=null;
+            if(Arrays.equals(magic,BUNDLE_MAGIC)) {
+                if(bundle==null) throw new IOException("Bundle cache requires provisioned trust");
+                byte[] length=new byte[4]; readFully(channel,length);
+                int n=ByteBuffer.wrap(length).getInt();
+                if(n<1 || n>4096 || size<=12L+n+HEADER) throw new IOException("Invalid stored bundle length");
+                byte[] raw=new byte[n]; readFully(channel,raw);
+                prior=CatalogTrustBundle.decode(raw);
+                if(!prior.registry.equals(bundle.registry) || !prior.environment.equals(bundle.environment)
+                        || bundle.minimumGeneration<prior.minimumGeneration
+                        || (bundle.minimumGeneration==prior.minimumGeneration &&
+                            !java.security.MessageDigest.isEqual(bundle.minimumDigest(),prior.minimumDigest())))
+                    throw new IllegalArgumentException("Incompatible provisioned trust transition");
+                size-=12L+n;
+                readFully(channel,magic);
+            }
             String revision=null;
             if(Arrays.equals(magic,LOCATOR_MAGIC)) {
                 byte[] sha=new byte[40]; readFully(channel,sha);
@@ -140,7 +170,7 @@ public final class CatalogCache {
                 if(!revision.matches("[0-9a-f]{40}")) throw new IOException("Invalid cached revision");
                 size-=LOCATOR_BYTES;
             } else if(Arrays.equals(magic,LEGACY_MAGIC)) {
-                channel.position(0);
+                channel.position(channel.position()-8);
             } else throw new IOException("Unknown cache format");
             if(size<=HEADER || size>HEADER+CatalogJson.MAX_INDEX_BYTES)
                 throw new IOException("Invalid cached payload size");
@@ -149,6 +179,15 @@ public final class CatalogCache {
             byte[] i=new byte[(int)size-HEADER];
             readFully(channel,m); readFully(channel,s); readFully(channel,i);
             if(channel.read(ByteBuffer.allocate(1))!=-1) throw new IOException("Unexpected snapshot bytes");
+            if(prior!=null && !Arrays.equals(prior.encoded(),bundle.encoded())) {
+                // Prior bundle comes only from the app-private snapshot written on successful install.
+                // Its key is used exclusively to recover the previous high-water mark, never content.
+                CatalogTrust.Verified old=CatalogTrust.verify(prior.key,prior.minimumGeneration,null,m,s,i);
+                if(old.state.generation==prior.minimumGeneration &&
+                        !java.security.MessageDigest.isEqual(prior.minimumDigest(),old.state.digest()))
+                    throw new IllegalArgumentException("Cached state differs from previous floor");
+                return new Stored(revision,old,true);
+            }
             return new Stored(revision,verify(null,m,s,i));
         }
     }
