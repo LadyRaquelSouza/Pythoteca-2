@@ -1,6 +1,12 @@
 package br.com.pythoteca.experimental.reader
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -49,8 +55,55 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
     var discipline by rememberSaveable { mutableStateOf("") }
     var lessonId by remember(publication) { mutableStateOf("") }
     val destination = Destination.valueOf(screen)
+    val scope = rememberCoroutineScope()
+    var backupBusy by remember { mutableStateOf(false) }
+    var backupMessage by rememberSaveable { mutableStateOf("") }
+    var confirmBackup by rememberSaveable { mutableStateOf("") }
+    var pickerPending by rememberSaveable { mutableStateOf(false) }
+    var restoreAvailable by remember { mutableStateOf(progressStore.isEmptyForRestore()) }
+    fun backupOperation(operation: suspend () -> String) {
+        backupBusy = true
+        scope.launch {
+            try {
+                backupMessage = withContext(Dispatchers.IO) { operation() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                backupMessage = "Não foi possível concluir a operação. Confira o arquivo e o armazenamento. Uma exportação interrompida pode deixar um arquivo incompleto."
+            } finally {
+                restoreAvailable = progressStore.isEmptyForRestore()
+                backupBusy = false
+            }
+        }
+    }
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        pickerPending = false
+        if (uri != null) backupOperation {
+            val bytes = progressStore.exportBackup()
+            val stream = context.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException()
+            stream.use { it.write(bytes); it.flush() }
+            "Backup exportado. Guarde o arquivo em local seguro."
+        } else backupMessage = "Exportação cancelada."
+    }
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        pickerPending = false
+        if (uri != null) backupOperation {
+            if (!progressStore.isEmptyForRestore()) "Importação bloqueada: existem dados locais."
+            else {
+                val stream = context.contentResolver.openInputStream(uri) ?: throw java.io.IOException()
+                val bytes = stream.use { ProgressBackup.readBounded(it) }
+                if (progressStore.restoreIntoEmpty(bytes)) "Progresso restaurado."
+                else "Restauração não confirmada. Confira os dados antes de tentar novamente."
+            }
+        } else backupMessage = "Importação cancelada."
+    }
+    val backupLocked = backupBusy || pickerPending
+    LaunchedEffect(destination) {
+        if (destination == Destination.DATA) restoreAvailable = progressStore.isEmptyForRestore()
+    }
     fun go(to: Destination) { lessonId = ""; discipline = ""; screen = to.name }
-    BackHandler(destination != Destination.HOME) {
+    BackHandler(destination != Destination.HOME || backupLocked) {
+        if (backupLocked) return@BackHandler
         if (lessonId.isNotEmpty()) lessonId = "" else if (discipline.isNotEmpty()) discipline = "" else go(Destination.HOME)
     }
     MaterialTheme(colorScheme = if (dark) Night else Day) {
@@ -64,7 +117,7 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
             ) {
                 Text("PYTHOTECA", style = MaterialTheme.typography.titleLarge, color = colors.primary)
                 if (destination != Destination.HOME && lessonId.isEmpty()) {
-                    TextButton(onClick = {
+                    TextButton(enabled = !backupLocked, onClick = {
                         if (discipline.isNotEmpty()) discipline = "" else go(Destination.HOME)
                     }) { Text(if (discipline.isNotEmpty()) "Voltar à biblioteca" else "Voltar ao início") }
                 }
@@ -126,7 +179,38 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                                 StudyPanel {
                                     Text(if (dark) "Tema escuro" else "Tema claro")
                                     OutlinedButton(onClick = { dark = !dark }) { Text(if (dark) "Usar tema claro" else "Usar tema escuro") }
-                                    Text("Progresso armazenado localmente neste aparelho. Backup e restauração ainda indisponíveis.")
+                                    Text("Progresso armazenado localmente neste aparelho.")
+                                    Text("O backup inclui suas respostas em texto não criptografado. Não inclui catálogo, chaves ou cache. Escolha um destino de confiança.")
+                                    OutlinedButton(enabled = !backupLocked && progressStore.schema() != StudyProgress.Schema.UNSUPPORTED,
+                                        onClick = { confirmBackup = "export" }, modifier = Modifier.fillMaxWidth()) { Text("Exportar progresso") }
+                                    OutlinedButton(enabled = !backupLocked && restoreAvailable,
+                                        onClick = { confirmBackup = "import" }, modifier = Modifier.fillMaxWidth()) { Text("Importar progresso") }
+                                    Text("A importação só é permitida quando não existem registros locais. Não substitui nem mescla dados.")
+                                    if (backupBusy) CircularProgressIndicator()
+                                    if (backupMessage.isNotEmpty()) Text(backupMessage)
+                                    if (confirmBackup.isNotEmpty()) {
+                                        val exporting = confirmBackup == "export"
+                                        AlertDialog(
+                                            onDismissRequest = { confirmBackup = "" },
+                                            title = { Text(if (exporting) "Exportar progresso?" else "Importar progresso?") },
+                                            text = { Text(if (exporting) "O arquivo terá respostas pessoais sem criptografia. Escolha onde guardá-lo."
+                                                else "Selecione somente um backup de confiança. A integridade não comprova a autoria. Seus dados locais não serão substituídos.") },
+                                            confirmButton = {
+                                                TextButton(onClick = {
+                                                    confirmBackup = ""
+                                                    pickerPending = true
+                                                    try {
+                                                        if (exporting) exportPicker.launch("pythoteca-progresso.pythprg")
+                                                        else importPicker.launch(arrayOf("*/*"))
+                                                    } catch (_: Exception) {
+                                                        pickerPending = false
+                                                        backupMessage = "Não foi possível abrir o seletor de arquivos."
+                                                    }
+                                                }) { Text("Continuar") }
+                                            },
+                                            dismissButton = { TextButton(onClick = { confirmBackup = "" }) { Text("Cancelar") } }
+                                        )
+                                    }
                                     if (progressStore.schema() == StudyProgress.Schema.UNSUPPORTED) {
                                         Text("Dados de estudo incompatíveis com esta versão. Atualize o aplicativo; os registros foram preservados.", color = colors.error)
                                     } else if (progressStore.hasRecoveryWarnings()) {
