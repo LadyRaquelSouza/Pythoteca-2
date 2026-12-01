@@ -5,9 +5,13 @@ on:
   workflow_dispatch:
     inputs:
       cold_build:
-        description: 'Disable Gradle cache for clean qualification'
+        description: 'Disable caches for clean qualification'
         type: boolean
         default: true
+      snapshot_pilot:
+        description: 'Run optional 4KB clean snapshot experiment (requires cold_build=false)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -273,6 +277,62 @@ jobs:
           path: runtime-evidence/
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
+  snapshot-pilot:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.snapshot_pilot && !inputs.cold_build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: diagnostic-inputs
+          path: .
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Generate clean snapshot before any app installation
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          avd-name: pythoteca-clean-pilot
+          force-avd-creation: true
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: bash tests/clean-snapshot.sh && bash tests/android-toolchain.sh runtime snapshot-evidence/cold
+      - name: Confirm snapshot exists before reuse
+        run: |
+          set -euo pipefail
+          test -s "$HOME/.android/avd/pythoteca-clean-pilot.avd/snapshots/default_boot/snapshot.pb"
+          du -sh "$HOME/.android/avd/pythoteca-clean-pilot.avd"
+      - name: Reuse snapshot and run full 4KB runtime
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          avd-name: pythoteca-clean-pilot
+          force-avd-creation: false
+          ram-size: 4096M
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tests/clean-snapshot.sh && bash tests/android-toolchain.sh runtime snapshot-evidence/warm && bash tests/runtime-page.sh 4096
+      - name: Preserve pilot evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: snapshot-pilot-evidence
+          path: snapshot-evidence/
+          if-no-files-found: warn
+          retention-days: 14
           overwrite: true
   tested-apks:
     needs: [build, runtime]
