@@ -13,4 +13,20 @@ if grep -Fq 'br.com.pythoteca' <<< "$packages"; then
   echo "Unexpected Pythoteca package in clean snapshot" >&2
   exit 1
 fi
+# A boot identity is evidence of restoration only within the same isolated runner.
+# It is not a proof that a memory image is free of credentials.
+if [[ "$#" = 2 ]]; then
+  mode=$1
+  evidence=$2
+  mkdir -p "$(dirname "$evidence")"
+  boot_id=$(timeout 15 adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
+  [[ "$boot_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+  case "$mode" in
+    record) printf '%s\n' "$boot_id" > "$evidence" ;;
+    compare) test "$boot_id" = "$(cat "$evidence")"; echo SNAPSHOT_BOOT_ID_MATCH ;;
+    *) exit 2 ;;
+  esac
+elif [[ "$#" != 0 ]]; then
+  exit 2
+fi
 echo CLEAN_SNAPSHOT_ENVIRONMENT_OK
