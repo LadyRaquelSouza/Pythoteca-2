@@ -20,21 +20,31 @@ public final class CatalogCache {
     private final Path directory, snapshot, lock;
     private final PublicKey key;
     private final long floor;
+    private final byte[] floorDigest;
     private final FaultHook hook;
 
     interface FaultHook { void run(boolean committed) throws IOException; }
 
     public CatalogCache(Path directory, PublicKey key, long floor) throws IOException {
-        this(directory,key,floor,committed -> {});
+        this(directory,key,floor,null,committed -> {});
     }
 
     CatalogCache(Path directory, PublicKey key, long floor, FaultHook hook) throws IOException {
+        this(directory,key,floor,null,hook);
+    }
+
+    public CatalogCache(Path directory, CatalogTrustBundle bundle) throws IOException {
+        this(directory,bundle.key,bundle.minimumGeneration,bundle.minimumDigest(),committed -> {});
+    }
+
+    private CatalogCache(Path directory, PublicKey key, long floor, byte[] floorDigest, FaultHook hook) throws IOException {
         if (floor <= 0) throw new IllegalArgumentException("Invalid trust floor");
         this.directory=Files.createDirectories(directory).toRealPath();
         this.snapshot=this.directory.resolve("catalog.snapshot");
         this.lock=this.directory.resolve("catalog.lock");
         this.key=Objects.requireNonNull(key);
         this.floor=floor;
+        this.floorDigest=floorDigest==null?null:floorDigest.clone();
         this.hook=Objects.requireNonNull(hook);
     }
 
@@ -84,7 +94,7 @@ public final class CatalogCache {
             try(FileChannel channel=FileChannel.open(lock,StandardOpenOption.CREATE,StandardOpenOption.WRITE);
                 FileLock ignored=channel.lock()) {
                 Stored old=read();
-                CatalogTrust.Verified next=CatalogTrust.verify(key,floor,old==null?null:old.catalog.state,m,s,i);
+                CatalogTrust.Verified next=verify(old==null?null:old.catalog.state,m,s,i);
                 if(old!=null && old.catalog.state.generation==next.state.generation &&
                         (revision==null || Objects.equals(revision,old.revision))) return old;
                 Path tmp=Files.createTempFile(directory,"catalog-",".pending");
@@ -139,8 +149,16 @@ public final class CatalogCache {
             byte[] i=new byte[(int)size-HEADER];
             readFully(channel,m); readFully(channel,s); readFully(channel,i);
             if(channel.read(ByteBuffer.allocate(1))!=-1) throw new IOException("Unexpected snapshot bytes");
-            return new Stored(revision,CatalogTrust.verify(key,floor,null,m,s,i));
+            return new Stored(revision,verify(null,m,s,i));
         }
+    }
+
+    private CatalogTrust.Verified verify(CatalogTrust.State previous,byte[] m,byte[] s,byte[] i) {
+        CatalogTrust.Verified result=CatalogTrust.verify(key,floor,previous,m,s,i);
+        if(floorDigest!=null && result.state.generation==floor &&
+                !java.security.MessageDigest.isEqual(floorDigest,result.state.digest()))
+            throw new IllegalArgumentException("Catalog differs from provisioned floor");
+        return result;
     }
 
     private static void readFully(FileChannel in,byte[] bytes) throws IOException {

@@ -17,6 +17,35 @@ public final class CatalogJson {
         return CatalogMetadata.validate(parse(current));
     }
 
+    static Map<String,Object> trustBundle(byte[] bytes) {
+        if (bytes == null || bytes.length == 0 || bytes.length > 4096)
+            throw new IllegalArgumentException("Invalid trust bundle size");
+        for (byte b : bytes) if (b < 0) throw new IllegalArgumentException("Non-ASCII trust bundle");
+        CatalogJson p = new CatalogJson(new String(bytes, StandardCharsets.US_ASCII));
+        Map<String,Object> result = new LinkedHashMap<>();
+        p.require('{');
+        if (!p.take('}')) {
+            do {
+                String key = p.string(40);
+                p.require(':');
+                if (result.containsKey(key)) throw p.invalid();
+                switch (key) {
+                    case "schema": case "minimum_generation": result.put(key,p.integer()); break;
+                    case "public_der_base64": result.put(key,p.string(1400)); break;
+                    case "project": case "purpose": case "environment": case "channel":
+                    case "profile": case "registry": case "fingerprint":
+                    case "minimum_manifest_sha256": case "generation_checkpoint_sha256":
+                    case "trust_history_sha256": result.put(key,p.string(64)); break;
+                    default: throw p.invalid();
+                }
+            } while (p.take(','));
+            p.require('}');
+        }
+        p.space();
+        if (p.pos != p.source.length()) throw p.invalid();
+        return result;
+    }
+
     private static Map<String,Object> parse(byte[] bytes) {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_INDEX_BYTES)
             throw new IllegalArgumentException("Invalid index size");
