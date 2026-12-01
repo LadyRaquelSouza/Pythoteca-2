@@ -26,20 +26,7 @@ sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK missing}}
     # Even emulator -version may load native audio libraries on a headless host.
     test -f "$sdk/emulator/source.properties"
     printf "EMULATOR_REVISION="
-    sed -n 's/^Pkg\.Revision=//p' "$sdk/emulator/source.properties" | grep -E '^[0-9]+(\.[0-9]+)+
-    for prop in ro.build.fingerprint ro.build.version.sdk ro.product.cpu.abi; do
-      printf '%s=' "$prop"
-      timeout 10 adb shell getprop "$prop" | tr -d '\r'
-    done
-    printf 'PAGE_SIZE='
-    timeout 10 adb shell getconf PAGE_SIZE | tr -d '\r'
-  else
-    test "$mode" = build
-    test -f "$sdk/platforms/android-35/source.properties"
-    test -f "$sdk/build-tools/35.0.0/source.properties"
-  fi
-} | tee "$out/toolchain.txt"
-
+    sed -n 's/^Pkg\.Revision=//p' "$sdk/emulator/source.properties" | grep -E '^[0-9]+(\.[0-9]+)+$'
     for prop in ro.build.fingerprint ro.build.version.sdk ro.product.cpu.abi; do
       printf '%s=' "$prop"
       timeout 10 adb shell getprop "$prop" | tr -d '\r'
