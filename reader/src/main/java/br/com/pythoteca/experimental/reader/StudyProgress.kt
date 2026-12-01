@@ -10,6 +10,22 @@ import br.com.pythoteca.experimental.reader.catalog.StudyLesson
 internal class StudyProgress(context: Context, name: String = "study_progress_v1") {
     private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
 
+    // Unmarked legacy stores already use the v1 record layout. Adoption is non-destructive.
+    enum class Schema { LEGACY, CURRENT, UNSUPPORTED }
+
+    fun schema(): Schema = try {
+        if (!prefs.contains("schema_version")) Schema.LEGACY
+        else if (prefs.getInt("schema_version", -1) == 1) Schema.CURRENT
+        else Schema.UNSUPPORTED
+    } catch (_: ClassCastException) { Schema.UNSUPPORTED }
+
+    private fun writable(): Boolean = schema() != Schema.UNSUPPORTED
+
+    private fun editor(): SharedPreferences.Editor {
+        check(writable()) { "Unsupported progress schema" }
+        return prefs.edit().putInt("schema_version", 1)
+    }
+
     data class Record(
         val answer: String = "", val submitted: Boolean = false,
         val reviewed: Boolean = false, val attempts: Int = 0, val correct: Int = 0
@@ -25,6 +41,7 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     // Preserve the first invalid value per key, without logging student answers.
     private fun <T> read(key: String, fallback: T, decode: (String) -> T): T {
         return try {
+            if (!writable()) return fallback
             val raw = prefs.getString(key, null) ?: return fallback
             decode(raw)
         } catch (_: ClassCastException) {
@@ -40,6 +57,7 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     }
 
     private fun preserveInvalid(key: String) {
+        if (!writable()) return
         val raw = prefs.all[key] ?: return
         run {
             synchronized(StudyProgress::class.java) {
@@ -51,10 +69,10 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
         }
     }
 
-    private fun readInt(key: String): Int = try { prefs.getInt(key, 0) }
+    private fun readInt(key: String): Int = try { if (writable()) prefs.getInt(key, 0) else 0 }
         catch (_: ClassCastException) { preserveInvalid(key); 0 }
 
-    private fun readBoolean(key: String): Boolean = try { prefs.getBoolean(key, false) }
+    private fun readBoolean(key: String): Boolean = try { writable() && prefs.getBoolean(key, false) }
         catch (_: ClassCastException) { preserveInvalid(key); false }
 
     fun hasRecoveryWarnings(): Boolean = prefs.all.keys.any { it.startsWith("invalid:") }
@@ -66,7 +84,7 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
 
     fun saveChapter(lesson: StudyLesson, index: Int) {
         require(index in lesson.chapters.indices)
-        prefs.edit().putInt(lessonKey(lesson.id, "chapter"), index).apply()
+        if (writable()) editor().putInt(lessonKey(lesson.id, "chapter"), index).apply()
     }
 
     fun status(lesson: StudyLesson): LessonStatus {
@@ -85,19 +103,21 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     }
 
     fun markReading(lesson: StudyLesson, value: Boolean): Boolean {
-        val edit = prefs.edit().putBoolean(lessonKey(lesson.id, "reading"), value)
+        if (!writable()) return false
+        val edit = editor().putBoolean(lessonKey(lesson.id, "reading"), value)
         if (!value) edit.putBoolean(lessonKey(lesson.id, "completed"), false)
         return confirm(edit)
     }
 
     fun markCompleted(lesson: StudyLesson): Boolean {
+        if (!writable()) return false
         val state = status(lesson)
         if (!state.readingDone || state.essentialDone != state.essentialTotal) return false
-        return confirm(prefs.edit().putBoolean(lessonKey(lesson.id, "completed"), true))
+        return confirm(editor().putBoolean(lessonKey(lesson.id, "completed"), true))
     }
 
     fun reopen(lesson: StudyLesson): Boolean =
-        confirm(prefs.edit().putBoolean(lessonKey(lesson.id, "completed"), false))
+        writable() && confirm(prefs.edit().putBoolean(lessonKey(lesson.id, "completed"), false))
 
     private fun key(lesson: String, exercise: String) = "$lesson:$exercise"
 
@@ -136,9 +156,10 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
 
     /** Record and event share one preferences transaction. Keep the latest 50 events per exercise. */
     fun submitQuiz(lesson: String, exercise: String, answer: String, correct: Boolean): Record {
+        if (!writable()) throw java.io.IOException("Unsupported progress schema")
         val previous = load(lesson, exercise)
         if (previous.submitted && previous.answer == answer) {
-            if (!confirm(prefs.edit().putString(key(lesson, exercise), encode(previous))
+            if (!confirm(editor().putString(key(lesson, exercise), encode(previous))
                 .putString(historyKey(lesson, exercise), encodeHistory(history(lesson, exercise))))) throw java.io.IOException("Progress write failed")
             return previous
         }
@@ -146,7 +167,7 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
         val hits = if (correct && previous.correct < count) previous.correct + 1 else previous.correct
         val next = previous.copy(answer = answer, submitted = true, reviewed = false, attempts = count, correct = hits)
         val events = (history(lesson, exercise) + QuizAttempt(answer, correct, System.currentTimeMillis())).takeLast(50)
-        if (!confirm(prefs.edit().putString(key(lesson, exercise), encode(next))
+        if (!confirm(editor().putString(key(lesson, exercise), encode(next))
             .putString(historyKey(lesson, exercise), encodeHistory(events)))) throw java.io.IOException("Progress write failed")
         return next
     }
@@ -164,9 +185,9 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
             .put("reviewed", value.reviewed).put("attempts", value.attempts).put("correct", value.correct).toString()
 
     fun saveReviewed(lesson: String, exercise: String, value: Record): Boolean =
-        confirm(prefs.edit().putString(key(lesson, exercise), encode(value)))
+        writable() && confirm(editor().putString(key(lesson, exercise), encode(value)))
 
     fun save(lesson: String, exercise: String, value: Record) {
-        prefs.edit().putString(key(lesson, exercise), encode(value)).apply()
+        if (writable()) editor().putString(key(lesson, exercise), encode(value)).apply()
     }
 }
