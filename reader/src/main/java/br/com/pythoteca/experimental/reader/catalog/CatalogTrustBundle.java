@@ -17,19 +17,24 @@ public final class CatalogTrustBundle {
     public final long minimumGeneration;
     public final String registry;
     public final String environment;
-    private final byte[] minimumDigest;
+    private final byte[] minimumDigest, encoded;
 
-    private CatalogTrustBundle(RSAPublicKey key, long floor, byte[] digest, String registry, String environment) {
+    private CatalogTrustBundle(RSAPublicKey key, long floor, byte[] digest, String registry, String environment, byte[] encoded) {
         this.key = key;
         this.minimumGeneration = floor;
         this.minimumDigest = digest.clone();
         this.registry = registry;
         this.environment = environment;
+        this.encoded = encoded.clone();
     }
+
+    byte[] encoded() { return encoded.clone(); }
 
     public byte[] minimumDigest() { return minimumDigest.clone(); }
 
     public static CatalogTrustBundle decode(byte[] bytes) {
+        if (bytes == null || bytes.length > 4096) throw invalid();
+        bytes = bytes.clone();
         Map<String,Object> m = CatalogJson.trustBundle(bytes);
         if (!m.keySet().equals(Set.of("schema","project","purpose","environment","channel","profile",
                 "registry","fingerprint","public_der_base64","minimum_generation","minimum_manifest_sha256",
@@ -55,7 +60,7 @@ public final class CatalogTrustBundle {
                     || !MessageDigest.isEqual(MessageDigest.getInstance("SHA-256").digest(der),hex((String)m.get("fingerprint"))))
                 throw invalid();
             return new CatalogTrustBundle(key,floor,hex((String)m.get("minimum_manifest_sha256")),
-                    (String)m.get("registry"),(String)m.get("environment"));
+                    (String)m.get("registry"),(String)m.get("environment"),bytes);
         } catch(GeneralSecurityException | ClassCastException e) { throw invalid(); }
     }
 
