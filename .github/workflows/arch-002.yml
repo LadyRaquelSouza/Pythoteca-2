@@ -11,6 +11,7 @@ jobs:
     outputs:
       functional: ${{ steps.scope.outputs.functional }}
       documentation: ${{ steps.scope.outputs.documentation }}
+      full: ${{ steps.scope.outputs.full }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -22,21 +23,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          python3 - <<'PY'
-          import os, subprocess
-          functional = documentation = True
-          if os.environ["EVENT"] == "pull_request":
-              paths = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", os.environ["BASE"] + "..." + os.environ["HEAD"]]).decode("utf-8").split("\0")
-              paths = [p for p in paths if p]
-              def doc(p):
-                  return p == "README.md" or (p.startswith("docs/") and p.endswith(".md"))
-              functional = not paths or any(not doc(p) for p in paths)
-              documentation = any(doc(p) for p in paths)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              print("functional=" + str(functional).lower(), file=out)
-              print("documentation=" + str(documentation).lower(), file=out)
-          print(f"functional={functional}, documentation={documentation}")
-          PY
+          python3 tests/ci-scope.py --test
+          python3 tests/ci-scope.py
   documentation:
     needs: classify
     if: needs.classify.outputs.documentation == 'true'
@@ -208,6 +196,7 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
+          ram-size: 4096M
           disable-animations: true
           script: bash tests/ipc-smoke.sh && bash tests/ipc-negative.sh
       - name: Android 15 16KB runtime test
@@ -217,6 +206,7 @@ jobs:
           arch: x86_64
           target: google_apis_ps16k
           force-avd-creation: true
+          ram-size: 4096M
           disable-animations: true
           script: bash tests/page16k.sh
       - name: Collect tested APKs
@@ -238,7 +228,7 @@ jobs:
 
   control16k:
     needs: classify
-    if: needs.classify.outputs.functional == 'true'
+    if: needs.classify.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -266,7 +256,8 @@ jobs:
 
   isolated16k:
     name: isolated16k (${{ matrix.mode }}, ${{ matrix.ram }} MB)
-    needs: build
+    needs: [classify, build]
+    if: needs.classify.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
