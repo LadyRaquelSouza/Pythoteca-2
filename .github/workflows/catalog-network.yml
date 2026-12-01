@@ -89,6 +89,7 @@ jobs:
           arch: x86_64
           target: ${{ matrix.target }}
           force-avd-creation: true
+          ram-size: 4096M
           disable-animations: true
           script: bash tests/catalog-network.sh ${{ matrix.page }}
       - name: Preserve probe evidence
