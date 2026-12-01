@@ -79,6 +79,12 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
 
     private fun lessonKey(id: String, field: String) = "lesson:$id:$field"
 
+    /** Only previously declared completions need full lesson verification for the trail.
+     * A declaration alone is not a verified completion under the current publication.
+     */
+    fun hasDeclaredCompletion(id: String): Boolean =
+        readBoolean(lessonKey(id, "completed"))
+
     fun chapter(lesson: StudyLesson): Int =
         readInt(lessonKey(lesson.id, "chapter")).coerceIn(0, lesson.chapters.lastIndex)
 

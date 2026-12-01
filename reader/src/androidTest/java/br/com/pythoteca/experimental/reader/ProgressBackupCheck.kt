@@ -5,6 +5,20 @@ import br.com.pythoteca.experimental.reader.catalog.ReaderFixture
 
 object ProgressBackupCheck {
     @JvmStatic fun run(context: Context) {
+        val ids = GuidedTrail.orderedIds
+        check(ids.size == 45 && ids.toSet().size == 45)
+        check(GuidedTrail.stages.map { it.ids.size } == listOf(6,7,8,7,7,6,4))
+        check(ids.take(6) == listOf("aula101","aula401","aula402","aula201","aula501","aula601"))
+        val available = ids.toSet()
+        val completion = ids.associateWith { false }.toMutableMap()
+        completion["aula401"] = true
+        check(GuidedTrail.plan(available, completion).next?.id == "aula101")
+        completion["aula101"] = true
+        check(GuidedTrail.plan(available, completion).next?.id == "aula402")
+        check(GuidedTrail.plan(available - "aula402", completion).next?.state == GuidedTrail.State.UNAVAILABLE)
+        completion.remove("aula402")
+        check(GuidedTrail.plan(available, completion).next?.state == GuidedTrail.State.UNKNOWN)
+        check(GuidedTrail.plan(available, ids.associateWith { true }).finished)
         val sourceName = "study_backup_source_probe"
         val targetName = "study_backup_target_probe"
         val sourcePrefs = context.getSharedPreferences(sourceName, Context.MODE_PRIVATE)
