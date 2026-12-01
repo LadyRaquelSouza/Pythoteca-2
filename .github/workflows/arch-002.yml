@@ -175,6 +175,13 @@ jobs:
           retention-days: 3
   runtime:
     needs: build
+    name: runtime (${{ matrix.page }} bytes)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: google_apis, page: 4096}
+          - {target: google_apis_ps16k, page: 16384}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -190,25 +197,55 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Android 15 IPC smoke test
+      - name: Android 15 runtime test
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
           arch: x86_64
-          target: google_apis
-          ram-size: 4096M
-          disable-animations: true
-          script: bash tests/ipc-smoke.sh && bash tests/ipc-negative.sh
-      - name: Android 15 16KB runtime test
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis_ps16k
+          target: ${{ matrix.target }}
           force-avd-creation: true
           ram-size: 4096M
           disable-animations: true
-          script: bash tests/page16k.sh
+          script: bash tests/runtime-page.sh ${{ matrix.page }}
+      - name: Record successful runtime evidence
+        run: |
+          mkdir -p runtime-evidence
+          printf '%s\n' "$GITHUB_SHA" > runtime-evidence/TESTED_COMMIT
+          printf '%s\n' "${{ matrix.page }}" > runtime-evidence/PAGE_SIZE
+          sha256sum reader/build/outputs/apk/debug/reader-debug.apk executor/build/outputs/apk/debug/executor-debug.apk reader/build/outputs/apk/androidTest/debug/reader-debug-androidTest.apk ipc-test/build/outputs/apk/debug/ipc-test-debug.apk ipc-test/build/outputs/apk/androidTest/debug/ipc-test-debug-androidTest.apk installer/build/outputs/apk/debug/installer-debug.apk > runtime-evidence/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-evidence-${{ matrix.page }}
+          path: runtime-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+  tested-apks:
+    needs: [build, runtime]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: diagnostic-inputs
+          path: .
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: runtime-evidence-4096
+          path: evidence/4096
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: runtime-evidence-16384
+          path: evidence/16384
+      - name: Verify both runtimes tested the same APKs
+        run: |
+          set -euo pipefail
+          for page in 4096 16384; do
+            test "$(cat evidence/$page/TESTED_COMMIT)" = "$GITHUB_SHA"
+            test "$(cat evidence/$page/PAGE_SIZE)" = "$page"
+            sha256sum -c "evidence/$page/SHA256SUMS"
+          done
+          cmp evidence/4096/SHA256SUMS evidence/16384/SHA256SUMS
       - name: Collect tested APKs
         run: |
           mkdir -p dist
@@ -225,6 +262,7 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
   control16k:
     needs: classify
