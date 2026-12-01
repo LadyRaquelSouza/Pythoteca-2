@@ -101,6 +101,8 @@ jobs:
           java -version
           python3.13 --version
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Record build toolchain
+        run: bash tests/android-toolchain.sh build inventory
       - name: Verify committed Gradle Wrapper
         shell: bash
         run: |
@@ -224,7 +226,16 @@ jobs:
           force-avd-creation: true
           ram-size: 4096M
           disable-animations: true
-          script: bash tests/runtime-page.sh ${{ matrix.page }}
+          script: bash tests/android-toolchain.sh runtime runtime-evidence && bash tests/runtime-page.sh ${{ matrix.page }}
+      - name: Preserve runtime environment on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runtime-environment-failed-${{ matrix.page }}
+          path: runtime-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
       - name: Record successful runtime evidence
         run: |
           mkdir -p runtime-evidence
