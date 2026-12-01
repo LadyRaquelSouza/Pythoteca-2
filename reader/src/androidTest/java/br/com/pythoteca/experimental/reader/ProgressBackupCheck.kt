@@ -1,0 +1,55 @@
+package br.com.pythoteca.experimental.reader
+
+import android.content.Context
+import br.com.pythoteca.experimental.reader.catalog.ReaderFixture
+
+object ProgressBackupCheck {
+    @JvmStatic fun run(context: Context) {
+        val sourceName = "study_backup_source_probe"
+        val targetName = "study_backup_target_probe"
+        val sourcePrefs = context.getSharedPreferences(sourceName, Context.MODE_PRIVATE)
+        val targetPrefs = context.getSharedPreferences(targetName, Context.MODE_PRIVATE)
+        check(sourcePrefs.edit().clear().commit())
+        check(targetPrefs.edit().clear().commit())
+        try {
+            ReaderFixture(context).use { fixture ->
+                val lesson = fixture.publication.studyLesson("aula101")
+                val source = StudyProgress(context, sourceName)
+                val target = StudyProgress(context, targetName)
+                source.submitQuiz(lesson.id, "01", "a", false)
+                source.save(lesson.id, "01", source.load(lesson.id, "01").copy(answer = "b", submitted = false))
+                source.submitQuiz(lesson.id, "01", "b", true)
+                val draft = StudyProgress.Record(answer = "Revisão: ação e memória 🐍", reviewed = true)
+                check(source.saveReviewed(lesson.id, "02", draft))
+                source.saveChapter(lesson, 1)
+                check(source.markReading(lesson, true))
+                check(source.markCompleted(lesson))
+                check(sourcePrefs.edit().putString("invalid:aula999:01", "{broken").commit())
+                val bytes = source.exportBackup()
+                check(source.exportBackup().contentEquals(bytes))
+                check(runCatching { target.restoreIntoEmpty(bytes.copyOf().also { it[20] = (it[20].toInt() xor 1).toByte() }) }.isFailure)
+                check(runCatching { target.restoreIntoEmpty(bytes.copyOf(bytes.size - 1)) }.isFailure)
+                check(runCatching { target.restoreIntoEmpty(ProgressBackup.encode(mapOf("aula999:01" to "{broken"))) }.isFailure)
+                check(runCatching { ProgressBackup.encode(mapOf("unknown" to true)) }.isFailure)
+                check(targetPrefs.all.isEmpty())
+                check(target.restoreIntoEmpty(bytes))
+                check(target.schema() == StudyProgress.Schema.CURRENT)
+                check(target.load(lesson.id, "01") == source.load(lesson.id, "01"))
+                check(target.history(lesson.id, "01") == source.history(lesson.id, "01"))
+                check(target.load(lesson.id, "02") == draft)
+                check(target.status(lesson) == source.status(lesson))
+                check(target.hasRecoveryWarnings())
+                check(targetPrefs.getString("invalid:aula999:01", null) == "{broken")
+                check(target.exportBackup().contentEquals(bytes))
+                val before = targetPrefs.all
+                check(!target.restoreIntoEmpty(bytes))
+                check(targetPrefs.all == before)
+                check(sourcePrefs.edit().putString("aula999:01", "{broken").commit())
+                check(runCatching { source.exportBackup() }.isFailure)
+            }
+        } finally {
+            check(sourcePrefs.edit().clear().commit())
+            check(targetPrefs.edit().clear().commit())
+        }
+    }
+}
