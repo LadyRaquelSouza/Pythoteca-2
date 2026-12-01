@@ -17,10 +17,12 @@ def seconds(start, end):
 
 def summarize(attempts, current, run_id, commit, scope, cache_mode):
     rows = []
+    seen = set()
     for attempt, jobs in sorted(attempts.items()):
         for job in jobs:
-            if job["name"] == "performance-metrics":
+            if job["name"] == "performance-metrics" or job["id"] in seen:
                 continue
+            seen.add(job["id"])
             steps = [{"name": s["name"], "conclusion": s.get("conclusion"),
                       "seconds": seconds(s.get("started_at"), s.get("completed_at"))}
                      for s in job.get("steps", [])]
@@ -28,6 +30,7 @@ def summarize(attempts, current, run_id, commit, scope, cache_mode):
                          "status": job["status"], "conclusion": job.get("conclusion"),
                          "started_at": job.get("started_at"), "completed_at": job.get("completed_at"),
                          "seconds": seconds(job.get("started_at"), job.get("completed_at")),
+                         "sdk_cache_verified": any(s["name"] == "Verify restored SDK image" and s["conclusion"] == "success" for s in steps),
                          "steps": steps})
     latest = {}
     for row in rows:
@@ -60,7 +63,7 @@ def report(data):
         lines.append(f"| {row['attempt']} | {name} | {row['conclusion']} | {row['seconds']} |")
     lines += ["", "Excludes collector and initial queue; spans include gaps between jobs.",
               "Emulator action step includes SDK setup, boot, tests and teardown.",
-              "Cache restore step duration is available in JSON; hit/miss requires separate evidence.",
+              "Cache restore step duration and successful SDK integrity check are available in JSON; Gradle hit/miss requires separate evidence.",
               "Job minutes are observed wall durations, not billed minutes.", ""]
     return "\n".join(lines)
 
@@ -106,7 +109,7 @@ class Tests(unittest.TestCase):
         d="2026-01-01T00:03:00Z"
         data=summarize({1:[job(1,"build","success",a,b),job(2,"runtime","failure",a,b),
                            job(3,"pilot","skipped",None,None)],
-                        2:[job(4,"runtime","success",c,d),job(5,"performance-metrics","success",c,d)]},
+                        2:[job(1,"build","success",a,b),job(4,"runtime","success",c,d),job(5,"performance-metrics","success",c,d)]},
                        2,123,"abc","full","enabled")
         self.assertEqual(data["observed_job_minutes_all_attempts"],3)
         self.assertEqual(data["observed_attempt_span_seconds"],60)
