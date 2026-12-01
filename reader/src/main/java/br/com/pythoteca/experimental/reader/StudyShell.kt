@@ -69,7 +69,14 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                     }) { Text(if (discipline.isNotEmpty()) "Voltar à biblioteca" else "Voltar ao início") }
                 }
                 if (destination == Destination.LIBRARY && lessonId.isNotEmpty()) {
-                    Box(Modifier.weight(1f)) { LessonReader(publication, lessonId) { lessonId = "" } }
+                    Box(Modifier.weight(1f)) {
+                        if (progressStore.schema() == StudyProgress.Schema.UNSUPPORTED) {
+                            Column {
+                                Text("Versão dos dados de estudo incompatível. Nenhum dado será alterado.", color = colors.error)
+                                TextButton(onClick = { lessonId = "" }) { Text("Voltar às aulas") }
+                            }
+                        } else LessonReader(publication, lessonId) { lessonId = "" }
+                    }
                 } else key(screen, discipline) {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -120,7 +127,9 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                                     Text(if (dark) "Tema escuro" else "Tema claro")
                                     OutlinedButton(onClick = { dark = !dark }) { Text(if (dark) "Usar tema claro" else "Usar tema escuro") }
                                     Text("Progresso armazenado localmente neste aparelho. Backup e restauração ainda indisponíveis.")
-                                    if (progressStore.hasRecoveryWarnings()) {
+                                    if (progressStore.schema() == StudyProgress.Schema.UNSUPPORTED) {
+                                        Text("Dados de estudo incompatíveis com esta versão. Atualize o aplicativo; os registros foram preservados.", color = colors.error)
+                                    } else if (progressStore.hasRecoveryWarnings()) {
                                         Text("Alguns registros locais estavam inválidos. Os valores originais detectados foram preservados para recuperação futura.", color = colors.error)
                                     }
                                 }
