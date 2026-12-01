@@ -27,12 +27,33 @@ object ProgressBackupCheck {
                 check(sourcePrefs.edit().putString("invalid:aula999:01", "{broken").commit())
                 val bytes = source.exportBackup()
                 check(source.exportBackup().contentEquals(bytes))
+                check(target.isEmptyForRestore())
+                val file = java.io.File.createTempFile("progress-probe", ".pythprg", context.cacheDir)
+                try {
+                    file.outputStream().use { it.write(bytes) }
+                    check(file.inputStream().use { ProgressBackup.readBounded(it) }.contentEquals(bytes))
+                } finally {
+                    check(file.delete())
+                }
+                val oversized = object : java.io.InputStream() {
+                    private var remaining = ProgressBackup.MAX_BYTES + 1
+                    override fun read(): Int = if (remaining-- > 0) 0 else -1
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (remaining <= 0) return -1
+                        val n = minOf(len, remaining)
+                        java.util.Arrays.fill(b, off, off + n, 0.toByte())
+                        remaining -= n
+                        return n
+                    }
+                }
+                check(runCatching { ProgressBackup.readBounded(oversized) }.isFailure)
                 check(runCatching { target.restoreIntoEmpty(bytes.copyOf().also { it[20] = (it[20].toInt() xor 1).toByte() }) }.isFailure)
                 check(runCatching { target.restoreIntoEmpty(bytes.copyOf(bytes.size - 1)) }.isFailure)
                 check(runCatching { target.restoreIntoEmpty(ProgressBackup.encode(mapOf("aula999:01" to "{broken"))) }.isFailure)
                 check(runCatching { ProgressBackup.encode(mapOf("unknown" to true)) }.isFailure)
                 check(targetPrefs.all.isEmpty())
                 check(target.restoreIntoEmpty(bytes))
+                check(!target.isEmptyForRestore())
                 check(target.schema() == StudyProgress.Schema.CURRENT)
                 check(target.load(lesson.id, "01") == source.load(lesson.id, "01"))
                 check(target.history(lesson.id, "01") == source.history(lesson.id, "01"))
