@@ -34,6 +34,7 @@ jobs:
         run: |
           python3 tests/ci-scope.py --test
           python3 tests/sdk-image-cache.py --test
+          python3 tests/ci-metrics.py --test
           python3 tests/ci-scope.py
   documentation:
     needs: classify
@@ -541,3 +542,29 @@ jobs:
           path: network-evidence/
           if-no-files-found: warn
           retention-days: 14
+
+  performance-metrics:
+    needs: [classify, documentation, build, runtime, snapshot-pilot, tested-apks, control16k, isolated16k, live]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Collect Actions timing and outcomes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_SCOPE: ${{ needs.classify.outputs.full == 'true' && 'full' || (needs.classify.outputs.functional == 'true' && 'reduced' || (needs.classify.result == 'success' && 'documentation' || 'unknown')) }}
+          CI_CACHE_POLICY: ${{ github.event_name == 'workflow_dispatch' && inputs.cold_build && 'disabled' || 'enabled' }}
+        run: python3 tests/ci-metrics.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ci-metrics-attempt-${{ github.run_attempt }}
+          path: ci-metrics/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
