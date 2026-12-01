@@ -76,6 +76,17 @@ object ReaderInteractionCheck {
                     }
                     error("Reader UI rejected click after fresh node retries: $label")
                 }
+                click("Revisão")
+                node("● Recuperar conhecimentos")
+                click("○ Diagnóstico")
+                node("● Diagnóstico")
+                node("Pode incluir conhecimentos ainda não estudados. Não mede esquecimento.")
+                click("Aumentar")
+                node("Quantidade máxima: 7 atividades")
+                node("Banco de revisão autenticado ainda indisponível.")
+                val start = node("Iniciar revisão")
+                check(!start.isEnabled) { "Review must not start without authenticated bank" }
+                click("Voltar ao início")
                 click("Biblioteca")
                 click("Arquitetura de Computadores")
                 fixture.damaged.set(true)
