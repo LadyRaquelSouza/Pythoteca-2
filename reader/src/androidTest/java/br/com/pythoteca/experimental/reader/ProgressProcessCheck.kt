@@ -15,7 +15,15 @@ object ProgressProcessCheck {
             val lesson = fixture.publication.studyLesson("aula101")
             if (mode == "progress-seed") {
                 check(prefs.edit().clear().commit())
+                check(store.schema() == StudyProgress.Schema.LEGACY)
+                // Seed a record exactly as the unversioned release did.
+                val legacy = """{"answer":"Rascunho legado","submitted":false,"reviewed":false,"attempts":0,"correct":0}"""
+                check(prefs.edit().putString("aula102:02", legacy).commit())
+                check(store.load("aula102", "02").answer == "Rascunho legado")
+                check(!prefs.contains("schema_version"))
                 check(store.submitQuiz(lesson.id, "01", "a", false).attempts == 1)
+                check(store.schema() == StudyProgress.Schema.CURRENT)
+                check(prefs.getString("aula102:02", null) == legacy)
                 store.save(lesson.id, "01", store.load(lesson.id, "01").copy(answer = "b", submitted = false))
                 check(store.submitQuiz(lesson.id, "01", "b", true).correct == 1)
                 store.saveChapter(lesson, 1)
@@ -31,6 +39,8 @@ object ProgressProcessCheck {
             }
             check(mode == "progress-verify")
             try {
+                check(store.schema() == StudyProgress.Schema.CURRENT)
+                check(store.load("aula102", "02").answer == "Rascunho legado")
                 val oldPid = prefs.getInt("probe_pid", -1)
                 check(oldPid > 0 && oldPid != Process.myPid()) { "Expected distinct reader processes" }
                 check(store.load(lesson.id, "01") == StudyProgress.Record(answer = "b", submitted = true, attempts = 2, correct = 1))
@@ -46,7 +56,25 @@ object ProgressProcessCheck {
                 check(prefs.getString("invalid:aula999:01", null) == "{broken")
                 check(store.load("aula999", "01") == StudyProgress.Record())
                 check(store.load("aula102", "01") == StudyProgress.Record())
-                return "STUDY_PROCESS_RECOVERY_OK"
+                for (version in listOf(2, -1, "invalid")) {
+                    val edit = prefs.edit()
+                    if (version is Int) edit.putInt("schema_version", version)
+                    else edit.putString("schema_version", version.toString())
+                    check(edit.commit())
+                    val snapshot = prefs.all
+                    check(store.schema() == StudyProgress.Schema.UNSUPPORTED)
+                    check(store.load(lesson.id, "01") == StudyProgress.Record())
+                    check(store.history(lesson.id, "01").isEmpty())
+                    store.saveChapter(lesson, 0)
+                    store.save(lesson.id, "01", StudyProgress.Record())
+                    check(!store.saveReviewed(lesson.id, "02", StudyProgress.Record()))
+                    check(!store.markReading(lesson, false))
+                    check(!store.markCompleted(lesson))
+                    check(!store.reopen(lesson))
+                    check(runCatching { store.submitQuiz(lesson.id, "01", "a", false) }.exceptionOrNull() is java.io.IOException)
+                    check(prefs.all == snapshot)
+                }
+                return "STUDY_PROCESS_RECOVERY_OK\nSTUDY_SCHEMA_COMPATIBILITY_OK"
             } finally {
                 check(prefs.edit().clear().commit())
             }
