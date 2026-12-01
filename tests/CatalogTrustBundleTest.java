@@ -24,17 +24,20 @@ public class CatalogTrustBundleTest {
         KeyPair key=gen.generateKeyPair();
         byte[] index=CatalogCacheTest.INDEX;
         byte[] m12=CatalogCacheTest.manifest(12,index);
-        String json="{\"schema\":1,\"project\":\"pythoteca\",\"purpose\":\"catalog\","
+        String json="{\"schema\":2,\"project\":\"pythoteca\",\"purpose\":\"catalog\","
             +"\"environment\":\"test\",\"channel\":\"default\",\"profile\":\"rsa3072-sha256-pkcs1-v1_5\","
             +"\"registry\":\""+ "a".repeat(64)+"\",\"fingerprint\":\""+hash(key.getPublic().getEncoded())+"\","
             +"\"public_der_base64\":\""+Base64.getEncoder().encodeToString(key.getPublic().getEncoded())+"\","
             +"\"minimum_generation\":12,\"minimum_manifest_sha256\":\""+hash(m12)+"\","
             +"\"generation_checkpoint_sha256\":\""+ "b".repeat(64)+"\","
-            +"\"trust_history_sha256\":\""+ "c".repeat(64)+"\"}";
+            +"\"trust_history_sha256\":\""+ "c".repeat(64)+"\",\"trust_epoch\":1}";
         CatalogTrustBundle bundle=CatalogTrustBundle.decode(bytes(json));
-        CatalogCacheTest.check(bundle.minimumGeneration==12);
+        CatalogCacheTest.check(bundle.minimumGeneration==12 && bundle.trustEpoch==1);
+        rejects(()->CatalogTrustBundle.decode(bytes(json.replace("\"schema\":2","\"schema\":1"))));
+        rejects(()->CatalogTrustBundle.decode(bytes(json.replace("\"trust_epoch\":1","\"trust_epoch\":0"))));
+        rejects(()->CatalogTrustBundle.decode(bytes(json.replace("\"trust_epoch\":1","\"trust_epoch\":1025"))));
         CatalogCacheTest.check(bundle.key.equals(key.getPublic()));
-        rejects(()->CatalogTrustBundle.decode(bytes(json.replace("\"schema\":1","\"schema\":1,\"schema\":1"))));
+        rejects(()->CatalogTrustBundle.decode(bytes(json.replace("\"schema\":2","\"schema\":2,\"schema\":2"))));
         rejects(()->CatalogTrustBundle.decode(bytes(json.replace("\"test\"","\"production\""))));
         rejects(()->CatalogTrustBundle.decode(bytes(json.replace(hash(key.getPublic().getEncoded()),"0".repeat(64)))));
         rejects(()->CatalogTrustBundle.decode(bytes(json.replace("\"minimum_generation\":12","\"minimum_generation\":0"))));
@@ -57,7 +60,14 @@ public class CatalogTrustBundleTest {
             String next=json.replace(hash(key.getPublic().getEncoded()),hash(other.getPublic().getEncoded()))
                 .replace(Base64.getEncoder().encodeToString(key.getPublic().getEncoded()),
                     Base64.getEncoder().encodeToString(other.getPublic().getEncoded()));
-            CatalogCache rotated=new CatalogCache(root,CatalogTrustBundle.decode(bytes(next)));
+            CatalogCache sameEpoch=new CatalogCache(root,CatalogTrustBundle.decode(bytes(next)));
+            rejects(()->sameEpoch.load());
+            rejects(()->sameEpoch.install(m13,CatalogCacheTest.sign(other,m13),index));
+            String divergentHistory=json.replace("c".repeat(64),"e".repeat(64));
+            rejects(()->new CatalogCache(root,CatalogTrustBundle.decode(bytes(divergentHistory))).load());
+            String successor=next.replace("\"trust_epoch\":1","\"trust_epoch\":2")
+                    .replace("c".repeat(64),"e".repeat(64));
+            CatalogCache rotated=new CatalogCache(root,CatalogTrustBundle.decode(bytes(successor)));
             CatalogCacheTest.check(rotated.load()==null);
             rejects(()->rotated.install(m12,CatalogCacheTest.sign(other,m12),index));
             rejects(()->rotated.install(m13,CatalogCacheTest.sign(key,m13),index));
@@ -66,15 +76,16 @@ public class CatalogTrustBundleTest {
             CatalogCacheTest.check(cache.load().state.generation==13);
             CatalogCacheTest.check(rotated.install(m13,CatalogCacheTest.sign(other,m13),index).state.generation==13);
             CatalogCacheTest.check(rotated.load().state.generation==13);
-            CatalogCacheTest.check(cache.load()==null);
-            String wrongRegistry=next.replace("a".repeat(64),"d".repeat(64));
+            rejects(()->cache.load());
+            rejects(()->cache.install(m13,CatalogCacheTest.sign(key,m13),index));
+            String wrongRegistry=successor.replace("a".repeat(64),"d".repeat(64));
             CatalogCache mismatched=new CatalogCache(root,CatalogTrustBundle.decode(bytes(wrongRegistry)));
             rejects(()->mismatched.load());
-            String lowerFloor=next.replace("\"minimum_generation\":12","\"minimum_generation\":11");
+            String lowerFloor=successor.replace("\"minimum_generation\":12","\"minimum_generation\":11");
             CatalogCache lower=new CatalogCache(root,CatalogTrustBundle.decode(bytes(lowerFloor)));
             rejects(()->lower.load());
             byte[] m14=CatalogCacheTest.manifest(14,index);
-            String raised=next.replace("\"minimum_generation\":12","\"minimum_generation\":14")
+            String raised=successor.replace("\"minimum_generation\":12","\"minimum_generation\":14")
                     .replace(hash(m12),hash(m14));
             CatalogCache upgraded=new CatalogCache(root,CatalogTrustBundle.decode(bytes(raised)));
             CatalogCacheTest.check(upgraded.load()==null);

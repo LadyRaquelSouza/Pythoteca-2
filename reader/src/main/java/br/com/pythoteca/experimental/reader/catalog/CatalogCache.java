@@ -156,6 +156,13 @@ public final class CatalogCache {
                 byte[] raw=new byte[n]; readFully(channel,raw);
                 prior=CatalogTrustBundle.decode(raw);
                 if(!prior.registry.equals(bundle.registry) || !prior.environment.equals(bundle.environment)
+                        || bundle.trustEpoch<prior.trustEpoch
+                        || (bundle.trustEpoch==prior.trustEpoch &&
+                            (!Arrays.equals(bundle.key.getEncoded(),prior.key.getEncoded()) ||
+                             !bundle.historyHash.equals(prior.historyHash)))
+                        || (bundle.trustEpoch>prior.trustEpoch &&
+                            (Arrays.equals(bundle.key.getEncoded(),prior.key.getEncoded()) ||
+                             bundle.historyHash.equals(prior.historyHash)))
                         || bundle.minimumGeneration<prior.minimumGeneration
                         || (bundle.minimumGeneration==prior.minimumGeneration &&
                             !java.security.MessageDigest.isEqual(bundle.minimumDigest(),prior.minimumDigest())))

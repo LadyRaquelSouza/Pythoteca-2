@@ -30,7 +30,7 @@ public final class CatalogJson {
                 p.require(':');
                 if (result.containsKey(key)) throw p.invalid();
                 switch (key) {
-                    case "schema": case "minimum_generation": result.put(key,p.integer()); break;
+                    case "schema": case "minimum_generation": case "trust_epoch": result.put(key,p.integer()); break;
                     case "public_der_base64": result.put(key,p.string(1400)); break;
                     case "project": case "purpose": case "environment": case "channel":
                     case "profile": case "registry": case "fingerprint":
