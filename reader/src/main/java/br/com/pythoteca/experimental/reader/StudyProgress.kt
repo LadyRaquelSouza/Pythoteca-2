@@ -209,6 +209,8 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
         return bytes
     }
 
+    fun isEmptyForRestore(): Boolean = prefs.all.isEmpty()
+
     /** First import contract: never overwrite or merge an existing store. */
     fun restoreIntoEmpty(bytes: ByteArray): Boolean {
         val entries = ProgressBackup.decode(bytes)
