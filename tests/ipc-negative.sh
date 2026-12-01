@@ -21,9 +21,10 @@ run_progress() {
   local output
   output=$(timeout 120 adb shell am instrument -w -r -e mode "$1" "$runner")
   printf '%s\n' "$output"
-  grep -q "$2" <<< "$output"
+  shift
+  for marker in "$@"; do grep -q "$marker" <<< "$output"; done
   grep -q 'INSTRUMENTATION_CODE: -1' <<< "$output"
 }
 run_progress progress-seed STUDY_PROCESS_SEED_OK
 adb shell am force-stop "$reader"
-run_progress progress-verify STUDY_PROCESS_RECOVERY_OK
+run_progress progress-verify STUDY_PROCESS_RECOVERY_OK STUDY_SCHEMA_COMPATIBILITY_OK
