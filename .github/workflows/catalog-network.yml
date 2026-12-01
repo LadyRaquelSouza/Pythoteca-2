@@ -1,20 +1,31 @@
 name: CATALOG-001 live HTTPS
 on:
   pull_request:
-    paths:
-      - 'reader/**'
-      - 'tests/catalog-network.sh'
-      - '.github/workflows/catalog-network.yml'
-      - 'gradle/**'
-      - 'gradlew'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  classify:
+    runs-on: ubuntu-24.04
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 tests/ci-scope.py --test
+          python3 tests/ci-scope.py
   build-probe:
+    needs: classify
+    if: needs.classify.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
