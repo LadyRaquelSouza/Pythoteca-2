@@ -69,6 +69,20 @@ internal object ProgressBackup {
         return payload + MessageDigest.getInstance("SHA-256").digest(payload)
     }
 
+    /** Bound reads even when a document provider does not report its size. */
+    fun readBounded(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        while (true) {
+            val n = input.read(chunk, 0, minOf(chunk.size, MAX_BYTES - out.size() + 1))
+            if (n < 0) break
+            if (n == 0) throw IOException("Document stream made no progress")
+            require(n <= MAX_BYTES - out.size()) { "Backup exceeds size limit" }
+            out.write(chunk, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     fun decode(bytes: ByteArray): Map<String, Any> {
         require(bytes.size in 48..MAX_BYTES)
         val payload = bytes.copyOfRange(0, bytes.size - 32)
