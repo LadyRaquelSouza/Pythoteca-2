@@ -58,9 +58,30 @@ public class CatalogTrustBundleTest {
                 .replace(Base64.getEncoder().encodeToString(key.getPublic().getEncoded()),
                     Base64.getEncoder().encodeToString(other.getPublic().getEncoded()));
             CatalogCache rotated=new CatalogCache(root,CatalogTrustBundle.decode(bytes(next)));
-            rejects(()->rotated.load());
-            rejects(()->rotated.install(m13,CatalogCacheTest.sign(other,m13),index));
+            CatalogCacheTest.check(rotated.load()==null);
+            rejects(()->rotated.install(m12,CatalogCacheTest.sign(other,m12),index));
+            rejects(()->rotated.install(m13,CatalogCacheTest.sign(key,m13),index));
+            byte[] divergent=CatalogCacheTest.manifest(13,changed);
+            rejects(()->rotated.install(divergent,CatalogCacheTest.sign(other,divergent),changed));
             CatalogCacheTest.check(cache.load().state.generation==13);
+            CatalogCacheTest.check(rotated.install(m13,CatalogCacheTest.sign(other,m13),index).state.generation==13);
+            CatalogCacheTest.check(rotated.load().state.generation==13);
+            CatalogCacheTest.check(cache.load()==null);
+            String wrongRegistry=next.replace("a".repeat(64),"d".repeat(64));
+            CatalogCache mismatched=new CatalogCache(root,CatalogTrustBundle.decode(bytes(wrongRegistry)));
+            rejects(()->mismatched.load());
+            String lowerFloor=next.replace("\"minimum_generation\":12","\"minimum_generation\":11");
+            CatalogCache lower=new CatalogCache(root,CatalogTrustBundle.decode(bytes(lowerFloor)));
+            rejects(()->lower.load());
+            byte[] m14=CatalogCacheTest.manifest(14,index);
+            String raised=next.replace("\"minimum_generation\":12","\"minimum_generation\":14")
+                    .replace(hash(m12),hash(m14));
+            CatalogCache upgraded=new CatalogCache(root,CatalogTrustBundle.decode(bytes(raised)));
+            CatalogCacheTest.check(upgraded.load()==null);
+            rejects(()->upgraded.install(m13,CatalogCacheTest.sign(other,m13),index));
+            CatalogCacheTest.check(upgraded.install(m14,CatalogCacheTest.sign(other,m14),index).state.generation==14);
+            CatalogCacheTest.check(upgraded.load().state.generation==14);
+            rejects(()->rotated.load());
         } finally {
             try(var paths=Files.walk(root)) {
                 for(Path path:paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
