@@ -4,34 +4,35 @@ import android.content.Context
 import br.com.pythoteca.experimental.reader.catalog.BoundCatalogHttp
 import br.com.pythoteca.experimental.reader.catalog.CatalogCache
 import br.com.pythoteca.experimental.reader.catalog.CatalogDiscovery
-import java.io.IOException
-import java.security.KeyFactory
-import java.security.interfaces.RSAPublicKey
-import java.security.spec.X509EncodedKeySpec
-import java.math.BigInteger
+import br.com.pythoteca.experimental.reader.catalog.CatalogTrustBundle
 
-/** Only a build-provisioned public key may authorize a publication. No key from the network. */
+/** Experimental build-provisioned bundle only; no key from the network. */
 internal class CatalogBootstrap(context: Context) {
     private val app = context.applicationContext
     private val discovery = BoundCatalogHttp.discovery()
 
     private fun cache(): CatalogCache? {
         val assets = app.assets
-        if ("catalog-trust.der" !in (assets.list("") ?: emptyArray())) return null
-        val bytes = assets.open("catalog-trust.der").use { stream ->
-            val out = ByteArray(1025)
+        val names = assets.list("") ?: emptyArray()
+        if ("catalog-trust.json" !in names) return null
+        require("catalog-trust.der" !in names) { "Ambiguous catalog trust assets" }
+        val bytes = assets.open("catalog-trust.json").use { stream ->
+            val out = ByteArray(4097)
             var offset = 0
             while (offset < out.size) {
                 val n = stream.read(out, offset, out.size - offset)
                 if (n < 0) break
+                require(n > 0) { "Invalid trust asset stream" }
                 offset += n
             }
-            require(offset in 1..1024) { "Invalid public key size" }
+            require(offset in 1..4096) { "Invalid trust bundle size" }
             out.copyOf(offset)
         }
-        val key = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(bytes)) as RSAPublicKey
-        require(key.modulus.bitLength() == 3072 && key.publicExponent == BigInteger.valueOf(65537))
-        return CatalogCache(app.noBackupFilesDir.resolve("authenticated-catalog-v1").toPath(), key, 1L)
+        val bundle = CatalogTrustBundle.decode(bytes)
+        // Experimental assets must never enable a release build.
+        require(BuildConfig.DEBUG) { "Experimental trust bundle in release build" }
+        // Keep the existing cache path. Do not silently erase state on rotation.
+        return CatalogCache(app.noBackupFilesDir.resolve("authenticated-catalog-v1").toPath(), bundle)
     }
 
     fun cached(): CatalogDiscovery.Publication? = cache()?.let { discovery.loadPublication(it) }
