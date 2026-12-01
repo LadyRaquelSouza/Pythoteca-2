@@ -61,11 +61,20 @@ object ReaderInteractionCheck {
                 }
                 fun click(label: String) {
                     instrumentation.waitForIdleSync()
-                    val n = node(label, actionable = true)
-                    check(n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                        "Reader UI rejected click: $label; enabled=${n.isEnabled}; clickable=${n.isClickable}"
+                    // Compose may replace a semantics node between lookup and action.
+                    // Reacquire only after a rejected action; never repeat an accepted click.
+                    repeat(3) { attempt ->
+                        val n = node(label, actionable = true)
+                        if (n.refresh() && n.isVisibleToUser && n.isEnabled && n.isClickable &&
+                            n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            instrumentation.waitForIdleSync()
+                            return
+                        }
+                        android.util.Log.w("PythotecaProbe", "Reader UI action rejected: $label; attempt=${attempt + 1}")
+                        SystemClock.sleep(200)
+                        instrumentation.waitForIdleSync()
                     }
-                    instrumentation.waitForIdleSync()
+                    error("Reader UI rejected click after fresh node retries: $label")
                 }
                 click("Biblioteca")
                 click("Arquitetura de Computadores")
