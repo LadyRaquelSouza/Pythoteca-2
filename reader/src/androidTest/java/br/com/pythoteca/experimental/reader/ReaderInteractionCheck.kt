@@ -85,7 +85,20 @@ object ReaderInteractionCheck {
                 node("Quantidade máxima: 7 atividades")
                 node("Banco de revisão autenticado ainda indisponível.")
                 val start = node("Iniciar revisão")
-                check(!start.isEnabled) { "Review must not start without authenticated bank" }
+                // Text descendants may report enabled even when their enclosing button is disabled.
+                // Inspect the action chain, not the enabled flag of a non-interactive label.
+                var candidate: AccessibilityNodeInfo? = start
+                val chain = mutableListOf<String>()
+                while (candidate != null) {
+                    val n = candidate
+                    chain.add("${n.className}:enabled=${n.isEnabled}:clickable=${n.isClickable}:actions=${n.actionList}")
+                    check(!(n.isEnabled && (n.isClickable ||
+                        n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }))) {
+                        "Review start exposes an enabled click action: $chain"
+                    }
+                    candidate = n.parent
+                }
+                android.util.Log.i("PythotecaProbe", "REVIEW_START_BLOCKED: $chain")
                 click("Voltar ao início")
                 click("Biblioteca")
                 click("Arquitetura de Computadores")
