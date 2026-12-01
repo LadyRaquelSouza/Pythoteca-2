@@ -19,7 +19,10 @@ Esclarecimento da mantenedora: a urgência das provas não autoriza desvio da Py
 - UI-001: leitor Compose, navegação e biblioteca livre por disciplina, preservar diagnóstico IPC enquanto necessário.
 - CATALOG-001 (identificador proposto): catálogo online v2 modules/index.json e adaptador legado v1 catalog/index.json; origem fixa HTTPS, sem redirecionamentos arbitrários, limites, tamanho, SHA256, esquema e IDs. Manifesto autenticado por assinatura e política de rollback antes de release; modo experimental explicitamente identificado, nunca fallback inseguro de release. Carregar aula sob demanda, guardar offline opcionalmente. Não incluir docs/desenvolvimento.
 - STUDY-001 (proposto): leitura por capítulo, exemplos, atividades teóricas, feedback, gabarito sob demanda, questões essenciais e opcionais. Não exigir todo banco para avançar; não executar conteúdo automaticamente.
-- TRAIL-001 (proposto): percurso intercalado guiado, biblioteca livre, revisão por disciplina e cumulativa, aproveitar intercâmbios curriculares.
+- TRAIL-001: percurso intercalado guiado, biblioteca livre e retomada compartilhada; revisão intercalada integra o motor comum, sem tornar sessões obrigatórias.
+- [REVIEW-001](REVIEW-001.md): modo autônomo de Revisão, banco expansível e sessões personalizadas, formatos objetivos, discursivos e código em Portugol Studio, Java 8 (incluindo capacidade Swing separada) e Python.
+- REVIEW-002: seleção adaptativa com histórico, erros e recuperação espaçada.
+- REVIEW-003: integração opcional do motor de revisão com aula, bloco, etapa e percurso guiado.
 - DATA-001 (proposto): progresso, tentativas, acertos, consulta ao gabarito e rascunhos separados; persistência local, IDs estáveis, backup e migração não destrutiva. Persistência mínima deve acompanhar STUDY/TRAIL, não esperar marco final.
 - VALIDATION-001 (proposto): regressão, instalação/atualização da Suite, segurança, acessibilidade, Moto G05. Sem alegar homologação antes de evidências.
 
