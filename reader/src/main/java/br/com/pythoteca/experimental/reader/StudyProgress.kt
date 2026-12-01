@@ -122,7 +122,10 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     private fun key(lesson: String, exercise: String) = "$lesson:$exercise"
 
     fun load(lesson: String, exercise: String): Record {
-        return read(key(lesson, exercise), Record()) { raw ->
+        return read(key(lesson, exercise), Record(), ::decodeRecord)
+    }
+
+    private fun decodeRecord(raw: String): Record {
             val json = JSONObject(raw)
             require(json.get("answer") is String && json.get("submitted") is Boolean &&
                 json.get("reviewed") is Boolean && json.get("attempts") is Int && json.get("correct") is Int)
@@ -131,8 +134,7 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
             require(value.answer.length <= 8192 && value.attempts >= 0 && value.correct in 0..value.attempts)
             require(!value.submitted || (value.answer.isNotBlank() && value.attempts > 0))
             require(!value.reviewed || value.answer.isNotBlank())
-            value
-        }
+            return value
     }
 
     data class QuizAttempt(val answer: String, val correct: Boolean, val timestamp: Long)
@@ -140,10 +142,13 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     private fun historyKey(lesson: String, exercise: String) = "history:$lesson:$exercise"
 
     fun history(lesson: String, exercise: String): List<QuizAttempt> {
-        return read(historyKey(lesson, exercise), emptyList<QuizAttempt>()) { raw ->
+        return read(historyKey(lesson, exercise), emptyList<QuizAttempt>(), ::decodeHistory)
+    }
+
+    private fun decodeHistory(raw: String): List<QuizAttempt> {
             val data = JSONArray(raw)
             require(data.length() <= 50)
-            (0 until data.length()).map { i ->
+            return (0 until data.length()).map { i ->
                 val item = data.getJSONObject(i)
                 require(item.get("answer") is String && item.get("correct") is Boolean &&
                     (item.get("timestamp") is Long || item.get("timestamp") is Int))
@@ -151,7 +156,6 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
                 require(event.answer.isNotBlank() && event.answer.length <= 128 && event.timestamp > 0)
                 event
             }
-        }
     }
 
     /** Record and event share one preferences transaction. Keep the latest 50 events per exercise. */
@@ -183,6 +187,44 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     private fun encode(value: Record): String =
         JSONObject().put("answer", value.answer).put("submitted", value.submitted)
             .put("reviewed", value.reviewed).put("attempts", value.attempts).put("correct", value.correct).toString()
+
+    private fun validateBackupEntries(entries: Map<String, Any>) {
+        for ((key, value) in entries) {
+            when {
+                key.startsWith("invalid:") -> Unit // quarantined text is opaque
+                key.startsWith("history:") -> decodeHistory(value as String)
+                key.startsWith("lesson:") -> Unit // envelope validates type and range
+                else -> decodeRecord(value as String)
+            }
+        }
+    }
+
+    /** Call on a worker while study writes are idle. Metadata receipts are not student data. */
+    fun exportBackup(): ByteArray {
+        check(writable()) { "Unsupported progress schema" }
+        val entries = prefs.all.filterKeys { it != "schema_version" && it != "write_receipt" }
+            .mapValues { (_, value) -> requireNotNull(value) }
+        val bytes = ProgressBackup.encode(entries)
+        validateBackupEntries(entries)
+        return bytes
+    }
+
+    /** First import contract: never overwrite or merge an existing store. */
+    fun restoreIntoEmpty(bytes: ByteArray): Boolean {
+        val entries = ProgressBackup.decode(bytes)
+        validateBackupEntries(entries)
+        if (prefs.all.isNotEmpty()) return false
+        val edit = editor()
+        for ((key, value) in entries) {
+            when (value) {
+                is String -> edit.putString(key, value)
+                is Int -> edit.putInt(key, value)
+                is Boolean -> edit.putBoolean(key, value)
+                else -> error("Unsupported backup value")
+            }
+        }
+        return confirm(edit)
+    }
 
     fun saveReviewed(lesson: String, exercise: String, value: Record): Boolean =
         writable() && confirm(editor().putString(key(lesson, exercise), encode(value)))
