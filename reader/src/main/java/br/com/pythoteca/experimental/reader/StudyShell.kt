@@ -121,7 +121,7 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                         if (discipline.isNotEmpty()) discipline = "" else go(Destination.HOME)
                     }) { Text(if (discipline.isNotEmpty()) "Voltar à biblioteca" else "Voltar ao início") }
                 }
-                if (destination == Destination.LIBRARY && lessonId.isNotEmpty()) {
+                if ((destination == Destination.LIBRARY || destination == Destination.TRAIL) && lessonId.isNotEmpty()) {
                     Box(Modifier.weight(1f)) {
                         if (progressStore.schema() == StudyProgress.Schema.UNSUPPORTED) {
                             Column {
@@ -170,7 +170,7 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                                     }
                                 }
                             }
-                            Destination.TRAIL -> PendingPanel("Trilha de estudos", "O percurso será calculado a partir das aulas verificadas e do seu progresso. Nenhuma sessão disponível ainda.")
+                            Destination.TRAIL -> GuidedTrailPanel(publication, progressStore, catalogStatus, catalogBusy, onRefreshCatalog) { lessonId = it }
                             Destination.MULTI -> PendingPanel("Multidisciplinas", "Trilhas complementares que integram conhecimentos de várias disciplinas. O acervo ainda não está conectado.")
                             Destination.REVIEW -> PendingPanel("Revisão", "As atividades de revisão serão disponibilizadas após a integração do catálogo e do progresso.")
                             Destination.LAB -> PendingPanel("Laboratórios", "Os motores estão em validação. A execução de código do estudante ainda não está habilitada.")
