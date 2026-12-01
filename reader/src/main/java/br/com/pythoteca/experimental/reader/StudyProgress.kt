@@ -117,7 +117,7 @@ internal class StudyProgress(context: Context, name: String = "study_progress_v1
     }
 
     fun reopen(lesson: StudyLesson): Boolean =
-        writable() && confirm(prefs.edit().putBoolean(lessonKey(lesson.id, "completed"), false))
+        writable() && confirm(editor().putBoolean(lessonKey(lesson.id, "completed"), false))
 
     private fun key(lesson: String, exercise: String) = "$lesson:$exercise"
 
