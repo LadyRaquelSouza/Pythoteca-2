@@ -27,6 +27,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           python3 tests/ci-scope.py --test
+          python3 tests/sdk-image-cache.py --test
           python3 tests/ci-scope.py
   build-probe:
     needs: classify
@@ -139,7 +140,7 @@ jobs:
           script: bash tests/android-toolchain.sh runtime network-evidence/runtime && bash tests/catalog-network.sh ${{ matrix.page }}
       - name: Prepare SDK image manifest after successful tests
         id: sdk-prepare
-        if: steps.sdk-image.outcome == 'success' && steps.sdk-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.cold_build && steps.sdk-image.outcome == 'success' && steps.sdk-cache.outputs.cache-hit != 'true'
         run: python3 tests/sdk-image-cache.py prepare ${{ matrix.target }}
       - name: Save SDK image on trusted warm-up
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.cold_build && steps.sdk-prepare.outputs.eligible == 'true'
