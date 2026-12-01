@@ -3,6 +3,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      cold_build:
+        description: 'Disable Gradle cache for clean qualification'
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -36,6 +41,19 @@ jobs:
         with:
           packages: 'platform-tools'
           log-accepted-android-sdk-licenses: 'false'
+      - name: Reuse verified Gradle dependencies
+        uses: gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3 # v4.4.2
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || github.event_name != 'workflow_dispatch' }}
+          cache-disabled: ${{ github.event_name == 'workflow_dispatch' && inputs.cold_build }}
+          cache-overwrite-existing: false
+          gradle-home-cache-includes: |
+            caches/modules-2
+          gradle-home-cache-excludes: |
+            caches/modules-2/files-2.1/com.chaquo.python
+          dependency-graph: disabled
+          build-scan-publish: false
+          add-job-summary: always
       - name: Verify toolchain
         run: |
           set -euo pipefail
