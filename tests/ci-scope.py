@@ -55,7 +55,7 @@ if __name__ == "__main__":
             # No rename detection: both old and new paths must be classified.
             raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z",
                                            os.environ["BASE"] + "..." + os.environ["HEAD"]])
-            paths = [p for p in raw.decode("utf-8").split("\\0") if p]
+            paths = [p for p in raw.decode("utf-8").split("\0") if p]
         scope = classify(paths, manual)
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             for key, value in scope.items():
