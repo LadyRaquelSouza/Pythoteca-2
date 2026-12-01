@@ -307,7 +307,7 @@ jobs:
           ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: false
-          script: bash tests/clean-snapshot.sh && bash tests/android-toolchain.sh runtime snapshot-evidence/cold
+          script: bash tests/clean-snapshot.sh record snapshot-evidence/boot-id.txt && bash tests/android-toolchain.sh runtime snapshot-evidence/cold
       - name: Confirm snapshot exists before reuse
         run: |
           set -euo pipefail
@@ -324,7 +324,7 @@ jobs:
           ram-size: 4096M
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash tests/clean-snapshot.sh && bash tests/android-toolchain.sh runtime snapshot-evidence/warm && bash tests/runtime-page.sh 4096
+          script: bash tests/clean-snapshot.sh compare snapshot-evidence/boot-id.txt && bash tests/android-toolchain.sh runtime snapshot-evidence/warm && bash tests/runtime-page.sh 4096
       - name: Preserve pilot evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
