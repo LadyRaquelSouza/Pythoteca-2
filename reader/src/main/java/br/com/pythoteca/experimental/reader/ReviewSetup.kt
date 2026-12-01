@@ -71,9 +71,12 @@ internal fun ReviewSetup(
     }
     if (!bankReady) Text("Banco de revisão autenticado ainda indisponível.")
     else if (chosen.isEmpty() || !validDiscipline) Text("Nenhuma atividade disponível para esta configuração.")
-    Button(enabled = bankReady && chosen.isNotEmpty() && validDiscipline,
-        onClick = { onStart(ReviewSession.Request(ReviewSession.Purpose.valueOf(purpose),
-            discipline.ifEmpty { null }, chosen, limit)) }, modifier = Modifier.fillMaxWidth()) {
+    val canStart = bankReady && chosen.isNotEmpty() && validDiscipline
+    Button(enabled = canStart,
+        onClick = {
+            if (canStart) onStart(ReviewSession.Request(ReviewSession.Purpose.valueOf(purpose),
+                discipline.ifEmpty { null }, chosen, limit))
+        }, modifier = Modifier.fillMaxWidth()) {
         Text("Iniciar revisão")
     }
 }
