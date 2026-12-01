@@ -113,6 +113,20 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Identify SDK system image
+        id: sdk-image
+        if: github.event_name != 'workflow_dispatch' || !inputs.cold_build
+        run: python3 tests/sdk-image-cache.py scope ${{ matrix.target }}
+      - name: Restore exact SDK image cache
+        id: sdk-cache
+        if: steps.sdk-image.outcome == 'success'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.sdk-image.outputs.path }}
+          key: sdk-image-v1-${{ runner.os }}-${{ runner.arch }}-api35-${{ matrix.target }}-x86_64-r${{ steps.sdk-image.outputs.revision }}
+      - name: Verify restored SDK image
+        if: steps.sdk-cache.outputs.cache-hit == 'true'
+        run: python3 tests/sdk-image-cache.py verify ${{ matrix.target }}
       - name: Execute real HTTPS probe
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -123,6 +137,16 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           script: bash tests/android-toolchain.sh runtime network-evidence/runtime && bash tests/catalog-network.sh ${{ matrix.page }}
+      - name: Prepare SDK image manifest after successful tests
+        id: sdk-prepare
+        if: steps.sdk-image.outcome == 'success' && steps.sdk-cache.outputs.cache-hit != 'true'
+        run: python3 tests/sdk-image-cache.py prepare ${{ matrix.target }}
+      - name: Save SDK image on trusted warm-up
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.cold_build && steps.sdk-prepare.outputs.eligible == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ steps.sdk-image.outputs.path }}
+          key: sdk-image-v1-${{ runner.os }}-${{ runner.arch }}-api35-${{ matrix.target }}-x86_64-r${{ steps.sdk-image.outputs.revision }}
       - name: Preserve probe evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
