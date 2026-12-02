@@ -101,6 +101,65 @@ internal class ReviewController(
         finished = true
         return summary()
     }
+    /** Versioned checkpoint; content identity covers every field, in order. */
+    data class Checkpoint(
+        val version: Int, val contentDigest: String, val purpose: ReviewSession.Purpose,
+        val position: Int, val finished: Boolean, val responses: List<Response>
+    )
+    private fun contentDigest(): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val stream = java.io.DataOutputStream(java.security.DigestOutputStream(object : java.io.OutputStream() { override fun write(b: Int) {} ; override fun write(b: ByteArray, off: Int, len: Int) {} }, digest))
+        fun field(value: String) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            stream.writeInt(bytes.size)
+            stream.write(bytes)
+        }
+        fun fields(values: List<String>) { stream.writeInt(values.size); values.forEach { field(it) } }
+        stream.writeInt(1)
+        stream.writeInt(items.size)
+        items.forEach {
+            field(it.id()); field(it.title()); fields(it.modules()); fields(it.disciplines())
+            field(it.primaryDiscipline()); fields(it.objectives()); field(it.family())
+            stream.writeInt(it.difficulty()); field(it.format()); field(it.prompt())
+            fields(it.hints()); field(it.solution()); field(it.explanation())
+            stream.writeInt(it.estimatedMinutes()); stream.writeInt(it.options().size)
+            it.options().forEach { option -> field(option.id()); field(option.text()) }
+            stream.writeBoolean(it.answer() != null)
+            it.answer()?.let { answer -> field(answer) }
+        }
+        stream.flush()
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+    fun checkpoint(): Checkpoint = Checkpoint(1, contentDigest(), purpose, position, finished, responses.toList())
+    companion object {
+        /** Caller supplies the original verified content. Never restore against changed questions. */
+        fun restore(selected: List<ReviewBank.Activity>, saved: Checkpoint): ReviewController {
+            val result = ReviewController(selected, saved.purpose)
+            require(saved.version == 1 && saved.contentDigest == result.contentDigest())
+            require(saved.position in result.items.indices && saved.responses.size == result.size)
+            val copy = saved.responses.toList()
+            copy.forEachIndexed { index, response ->
+                val item = result.items[index]
+                require(response.draft.length <= 65536 && response.hintsShown in 0..item.hints().size)
+                if (item.format() == "quiz") {
+                    require(response.draft.isEmpty() || item.options().any { it.id() == response.draft })
+                    require(when (response.result) {
+                        Result.UNANSWERED -> true
+                        Result.CORRECT -> response.draft == item.answer()
+                        Result.INCORRECT -> response.draft.isNotEmpty() && response.draft != item.answer()
+                        Result.SELF_REVIEWED -> false
+                    })
+                } else {
+                    require(response.result == Result.UNANSWERED ||
+                        (response.result == Result.SELF_REVIEWED && response.draft.isNotBlank() && response.solutionSeen))
+                }
+            }
+            copy.forEachIndexed { index, response -> result.responses[index] = response }
+            result.position = saved.position
+            result.finished = saved.finished
+            return result
+        }
+    }
     private fun ReviewBank.Activity.copyForSession() = ReviewBank.Activity(
         id(), title(), java.util.List.copyOf(modules()), java.util.List.copyOf(disciplines()),
         primaryDiscipline(), java.util.List.copyOf(objectives()), family(), difficulty(), format(),
