@@ -197,6 +197,30 @@ jobs:
           print("EXTERNAL_SUITE_ASSET_ISOLATION_OK")
           PY
           python3 tests/prepare-suite.py verify
+      - name: Collect unsigned external signing candidates
+        run: |
+          set -euo pipefail
+          python3 tests/unsigned-apks.py reader executor
+          mkdir external-signing-candidates
+          for role in reader executor; do
+            shopt -s nullglob
+            files=("$role"/build/outputs/apk/externalSigning/*.apk)
+            test "${#files[@]}" -eq 1
+            cp "${files[0]}" "external-signing-candidates/$role.unsigned.apk"
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "${files[0]}" > "external-signing-candidates/$role.badging.txt"
+          done
+          printf '%s\n' "$GITHUB_SHA" > external-signing-candidates/TESTED_COMMIT
+          printf '%s\n' externalSigning > external-signing-candidates/VARIANT
+          printf '%s\n' 'Experimental unsigned candidates; not installable; not runtime-tested; independent approval required.' > external-signing-candidates/README.txt
+          (cd external-signing-candidates && sha256sum reader.unsigned.apk executor.unsigned.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
+          echo EXTERNAL_SIGNING_HANDOFF_OK
+      - name: Upload unsigned candidates for independent approval
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: external-signing-candidates-${{ github.run_id }}-${{ github.run_attempt }}
+          path: external-signing-candidates/
+          if-no-files-found: error
+          retention-days: 14
       - name: Collect dependency and APK inventory
         run: |
           set -euo pipefail
