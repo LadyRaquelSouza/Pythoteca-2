@@ -167,8 +167,36 @@ jobs:
       - name: Compile unsigned experimental variants
         run: |
           set -euo pipefail
-          ./gradlew --no-daemon :reader:assembleExternalSigning :executor:assembleExternalSigning :installer:assembleExternalSigning
-          python3 tests/unsigned-apks.py
+          ./gradlew --no-daemon :reader:assembleExternalSigning :executor:assembleExternalSigning
+          python3 tests/unsigned-apks.py reader executor
+          # Debug assets already exist; they must not satisfy external assembly.
+          if ./gradlew --no-daemon :installer:assembleExternalSigning > /tmp/external-missing.log 2>&1; then
+            echo "External installer accepted missing external assets"
+            exit 1
+          fi
+          grep -E 'checkExternalSuiteAssets|External Suite requires exactly three prepared assets' /tmp/external-missing.log
+          echo EXTERNAL_SUITE_MISSING_ASSETS_DENIED
+          # Use distinct disposable fixture bytes to prove source-set isolation.
+          # These are not signed APKs and this installer is never distributed.
+          mkdir -p installer/build/generated/external-suite-assets
+          printf 'external reader fixture\n' > installer/build/generated/external-suite-assets/reader.apk
+          printf 'external executor fixture\n' > installer/build/generated/external-suite-assets/executor.apk
+          printf 'external properties fixture\n' > installer/build/generated/external-suite-assets/suite.properties
+          ./gradlew --no-daemon :installer:assembleExternalSigning
+          python3 tests/unsigned-apks.py installer
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          root = Path("installer/build/generated/external-suite-assets")
+          apk, = Path("installer/build/outputs/apk/externalSigning").glob("*.apk")
+          with ZipFile(apk) as z:
+              names = [n for n in z.namelist() if n.startswith("assets/")]
+              assert sorted(names) == sorted("assets/" + p.name for p in root.iterdir())
+              for p in root.iterdir():
+                  assert z.read("assets/" + p.name) == p.read_bytes()
+          print("EXTERNAL_SUITE_ASSET_ISOLATION_OK")
+          PY
+          python3 tests/prepare-suite.py verify
       - name: Collect dependency and APK inventory
         run: |
           set -euo pipefail
