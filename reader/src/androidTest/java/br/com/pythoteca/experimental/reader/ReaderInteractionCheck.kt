@@ -1,5 +1,7 @@
 package br.com.pythoteca.experimental.reader
 
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.verticalScroll
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.SystemClock
@@ -226,6 +228,56 @@ object ReaderInteractionCheck {
                 check(repaired.submitted && repaired.correct == 1)
                 check(prefs.getString("invalid:aula999:01", null) == "{broken")
                 check(StudyProgress(context).load("aula999", "01") == repaired)
+                // Isolated synthetic session, never exposed through production navigation.
+                val quiz = br.com.pythoteca.experimental.reader.catalog.ReviewBank.Activity(
+                    "rev-0001", "Revisão sintética", listOf("aula101"), listOf("arquitetura"),
+                    "arquitetura", listOf("Objetivo"), "teste", 1, "quiz", "Escolha uma opção",
+                    listOf("Pista sintética"), "Referência sintética", "Feedback sintético", 2,
+                    listOf(br.com.pythoteca.experimental.reader.catalog.ReviewBank.Option("a", "Errada"),
+                        br.com.pythoteca.experimental.reader.catalog.ReviewBank.Option("b", "Certa")), "b")
+                val text = br.com.pythoteca.experimental.reader.catalog.ReviewBank.Activity(
+                    "rev-0002", "Discursiva sintética", listOf("aula101"), listOf("arquitetura"),
+                    "arquitetura", listOf("Objetivo"), "teste", 1, "text", "Explique o conceito",
+                    emptyList(), "Referência discursiva", "Feedback discursivo", 3, emptyList(), null)
+                val review = ReviewController(listOf(quiz,text), ReviewSession.Purpose.RECOVERY)
+                var closed = false
+                instrumentation.runOnMainSync {
+                    activity.setContent {
+                        androidx.compose.material3.MaterialTheme {
+                            androidx.compose.foundation.layout.Column(
+                                modifier = androidx.compose.ui.Modifier.verticalScroll(
+                                    androidx.compose.foundation.rememberScrollState())
+                            ) {
+                                ReviewResolution(review) { closed = true }
+                            }
+                        }
+                    }
+                }
+                node("Atividade 1 de 2")
+                click("Mostrar próxima pista")
+                node("Pista 1: Pista sintética")
+                click("○ Certa")
+                click("Conferir resposta")
+                node("Resposta correta")
+                click("Próxima")
+                node("Atividade 2 de 2")
+                click("Consultar referência")
+                node("Referência discursiva")
+                click("Anterior")
+                node("● Certa")
+                node("Resposta correta")
+                click("Finalizar sessão")
+                click("Continuar revisando")
+                node("Atividade 1 de 2")
+                click("Finalizar sessão")
+                click("Confirmar encerramento")
+                node("Resumo da sessão")
+                node("Acertos objetivos: 1")
+                node("Não respondidas: 1")
+                node("Com assistência: 2")
+                click("Encerrar resumo")
+                instrumentation.runOnMainSync { check(closed && review.finished) }
+                android.util.Log.i("PythotecaProbe", "REVIEW_RESOLUTION_UI_OK")
                 android.util.Log.i("PythotecaProbe", "STUDY_READER_UI_OK")
             } finally {
                 instrumentation.runOnMainSync { activity.finish() }
