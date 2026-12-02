@@ -10,6 +10,7 @@ object ProgressBackupCheck {
         ReviewCheckpointStoreCheck.run(context)
         ReviewCoordinatorCheck.run(context)
         ReviewWorkerCheck.run(context)
+        ReviewArchiveCheck.run(context)
         val ids = GuidedTrail.orderedIds
         check(ids.size == 45 && ids.toSet().size == 45)
         check(GuidedTrail.stages.map { it.ids.size } == listOf(6,7,8,7,7,6,4))
