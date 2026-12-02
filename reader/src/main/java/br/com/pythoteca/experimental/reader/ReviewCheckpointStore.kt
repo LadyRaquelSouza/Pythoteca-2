@@ -127,9 +127,12 @@ internal object ReviewCheckpointCodec {
  */
 internal class ReviewCheckpointStore(context: Context, name: String = "review-active-v1") {
     private val file: AtomicFile
+    private val archiveDir: File
     init {
         require(name.matches(Regex("[a-z0-9-]{1,64}")))
-        file = AtomicFile(File(context.applicationContext.noBackupFilesDir, name))
+        val root = context.applicationContext.noBackupFilesDir
+        file = AtomicFile(File(root, name))
+        archiveDir = File(root, "$name-archive")
     }
     fun load(): ReviewCheckpointCodec.Saved? = synchronized(lock) { read() }
     private fun read(): ReviewCheckpointCodec.Saved? {
@@ -161,5 +164,48 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         // Android AtomicFile may log rather than throw some rename errors.
         read() == next
     }
+    /** Preserve a completed checkpoint before releasing its active slot.
+     * A retry after interruption between copy and deletion is idempotent.
+     * Worker-thread only; all callers must be in the same process.
+     */
+    fun archive(expected: ReviewCheckpointCodec.Saved): Boolean = synchronized(lock) {
+        require(expected.checkpoint.finished)
+        val bytes = ReviewCheckpointCodec.encode(expected)
+        val current = read()
+        if (current != null && current != expected) return@synchronized false
+        val target = AtomicFile(File(archiveDir, expected.sessionId))
+        val existing = readArchive(target)
+        if (existing != null) {
+            require(existing == expected) { "Archive identity conflict" }
+        } else {
+            if (current == null) return@synchronized false
+            check(archiveDir.isDirectory || archiveDir.mkdirs()) { "Cannot create archive directory" }
+            val stream = target.startWrite()
+            try {
+                stream.write(bytes)
+                stream.fd.sync()
+                target.finishWrite(stream)
+            } catch (e: Exception) {
+                target.failWrite(stream)
+                throw e
+            }
+            if (readArchive(target) != expected) return@synchronized false
+        }
+        if (current != null) file.delete()
+        read() == null && readArchive(target) == expected
+    }
+
+    fun loadArchived(sessionId: String): ReviewCheckpointCodec.Saved? = synchronized(lock) {
+        require(UUID.fromString(sessionId).toString() == sessionId)
+        readArchive(AtomicFile(File(archiveDir, sessionId)))
+    }
+
+    private fun readArchive(target: AtomicFile): ReviewCheckpointCodec.Saved? {
+        if (!target.baseFile.exists() && !File(target.baseFile.path + ".bak").exists()) return null
+        val saved = target.openRead().use { ReviewCheckpointCodec.decode(ReviewCheckpointCodec.readBounded(it)) }
+        require(saved.checkpoint.finished && saved.sessionId == target.baseFile.name)
+        return saved
+    }
+
     companion object { private val lock = Any() }
 }
