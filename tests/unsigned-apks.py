@@ -1,4 +1,5 @@
 """Check genuinely unsigned experimental build artifacts without a signing key."""
+import argparse
 import hashlib
 import json
 import os
@@ -40,6 +41,11 @@ def check(role):
     print(json.dumps({"role":role,"sha256":hashlib.sha256(data).hexdigest(),"path":str(apk)}, sort_keys=True))
 
 if __name__ == "__main__":
-    for role in ROLES:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("roles", nargs="*", default=list(ROLES))
+    args = parser.parse_args()
+    for role in args.roles:
+        if role not in ROLES:
+            parser.error("unknown role")
         check(role)
     print("EXTERNAL_SIGNING_UNSIGNED_OK")
