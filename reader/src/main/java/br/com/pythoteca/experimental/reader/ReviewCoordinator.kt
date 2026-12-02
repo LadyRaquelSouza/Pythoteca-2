@@ -58,7 +58,9 @@ internal class ReviewCoordinator private constructor(
             Action.Finish -> if (candidate.finished) false else { candidate.finish(); true }
         }
         if (!accepted) return Outcome.REJECTED
-        val next = saved.copy(checkpoint = candidate.checkpoint())
+        val next = saved.copy(checkpoint = candidate.checkpoint(),
+            finishedAt = if (action == Action.Finish && saved.createdAt > 0)
+                maxOf(saved.createdAt, System.currentTimeMillis()) else saved.finishedAt)
         // A failed write or readback can be ambiguous: stop all further mutations.
         val committed = try { store.save(saved, next) } catch (_: Exception) { false }
         if (!committed) {
@@ -87,7 +89,8 @@ internal class ReviewCoordinator private constructor(
         fun start(store: ReviewCheckpointStore, revision: String,
                   selected: List<ReviewBank.Activity>, purpose: ReviewSession.Purpose): ReviewCoordinator {
             val initial = ReviewCheckpointCodec.Saved(UUID.randomUUID().toString(), revision,
-                selected.map { it.id() }, ReviewController(selected, purpose).checkpoint())
+                selected.map { it.id() }, ReviewController(selected, purpose).checkpoint(),
+                createdAt = System.currentTimeMillis().coerceAtLeast(1L))
             val coordinator = ReviewCoordinator(store, selected, initial)
             check(store.save(null, initial)) { "Review slot occupied or write unconfirmed" }
             return coordinator
