@@ -33,6 +33,50 @@ internal object ReviewSession {
     ) {
         init { require(limit in 1..50 && formats.isNotEmpty()) }
     }
+    enum class RecommendationReason {
+        NO_CONFIRMED_ANSWER, KNOWN_CONFIRMED_ANSWER_DATE, HISTORICAL_ERRORS,
+        NO_KNOWN_ANSWER_DATE, DIAGNOSTIC_BASELINE
+    }
+
+    data class Recommendation(val activity: Activity, val reason: RecommendationReason)
+
+    /** Recovery only: retain eligibility and variety, then prefer unanswered activities.
+     * For answered activities, compare known session-completion dates from oldest to newest;
+     * historical errors break ties only. An omission never resets practice recency.
+     */
+    fun recommend(
+        bank: List<Activity>,
+        availableModules: Set<String>,
+        knownModules: Set<String>,
+        request: Request,
+        publicationRevision: String,
+        evidence: ReviewEvidence.Snapshot,
+        capabilities: Set<Capability> = emptySet()
+    ): List<Recommendation> {
+        require(publicationRevision.matches(Regex("[0-9a-f]{40}")))
+        require(publicationRevision == evidence.publicationRevision)
+        if (request.purpose == Purpose.DIAGNOSTIC) {
+            return select(bank, availableModules, knownModules, request, capabilities)
+                .map { Recommendation(it, RecommendationReason.DIAGNOSTIC_BASELINE) }
+        }
+        fun profile(activity: Activity) = evidence.profile(activity.id, request.purpose)
+        val byEvidence = compareBy<Activity>(
+            { a -> profile(a).let { if (it.answered == 0) 0 else if (it.lastAnsweredAt > 0) 1 else 2 } },
+            { a -> profile(a).lastAnsweredAt },
+            { a -> if (profile(a).incorrect > 0) 0 else 1 }
+        )
+        return selectOrdered(bank, availableModules, knownModules, request, capabilities, byEvidence)
+            .map { activity ->
+                val p = profile(activity)
+                Recommendation(activity, when {
+                    p.answered == 0 -> RecommendationReason.NO_CONFIRMED_ANSWER
+                    p.lastAnsweredAt == 0L -> RecommendationReason.NO_KNOWN_ANSWER_DATE
+                    p.incorrect > 0 -> RecommendationReason.HISTORICAL_ERRORS
+                    else -> RecommendationReason.KNOWN_CONFIRMED_ANSWER_DATE
+                })
+            }
+    }
+
     /** Known modules are explicit input; never infer intermediate lessons from position.
      * All prerequisites must belong to current authenticated catalog. Executable activities
      * require a validated capability; an empty set is the production-safe default.
@@ -43,6 +87,15 @@ internal object ReviewSession {
         knownModules: Set<String>,
         request: Request,
         capabilities: Set<Capability> = emptySet()
+    ): List<Activity> = selectOrdered(bank, availableModules, knownModules, request, capabilities)
+
+    private fun selectOrdered(
+        bank: List<Activity>,
+        availableModules: Set<String>,
+        knownModules: Set<String>,
+        request: Request,
+        capabilities: Set<Capability>,
+        byEvidence: Comparator<Activity> = Comparator { _, _ -> 0 }
     ): List<Activity> {
         require(bank.map { it.id }.toSet().size == bank.size)
         val candidates = bank.filter {
@@ -51,18 +104,17 @@ internal object ReviewSession {
                 (request.discipline == null || it.primaryDiscipline == request.discipline) &&
                 it.format in request.formats &&
                 (it.capability == null || it.capability in capabilities)
-        }.sortedBy { it.id }.toMutableList()
+        }.toMutableList()
         val selected = mutableListOf<Activity>()
         // Deterministic baseline: prefer unused families, then least represented format
-        // and primary discipline. No adaptive scores or inferred mastery yet.
+        // and primary discipline. Evidence is optional and never overrides variety.
         while (candidates.isNotEmpty() && selected.size < request.limit) {
             val families = selected.map { it.family }.toSet()
             val next = candidates.minWithOrNull(compareBy<Activity>(
                 { if (it.family in families) 1 else 0 },
                 { a -> selected.count { it.format == a.format } },
-                { a -> selected.count { it.primaryDiscipline == a.primaryDiscipline } },
-                { it.id }
-            )) ?: break
+                { a -> selected.count { it.primaryDiscipline == a.primaryDiscipline } }
+            ).then(byEvidence).thenBy { it.id }) ?: break
             selected.add(next)
             candidates.remove(next)
         }
