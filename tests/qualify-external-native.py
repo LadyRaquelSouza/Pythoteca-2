@@ -23,7 +23,7 @@ def qualify(apk, role):
                 continue
             parts = name.split("/")
             if len(parts) != 3 or parts[1] not in REQUIRED or not re.fullmatch(r"[A-Za-z0-9_.+-]+", parts[2]):
-                raise ValueError("unexpected native library path or ABI")
+                raise ValueError(f"unexpected native library path or ABI in {role}: {name!r}")
             abi = parts[1]
             target = Path(tmp)/"library.so"
             target.write_bytes(archive.read(name))
