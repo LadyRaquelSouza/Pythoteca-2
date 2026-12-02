@@ -17,12 +17,16 @@ internal object ReviewCheckpointCodec {
         val sessionId: String,
         val publicationRevision: String,
         val activityIds: List<String>,
-        val checkpoint: ReviewController.Checkpoint
+        val checkpoint: ReviewController.Checkpoint,
+        val createdAt: Long = 0,
+        val finishedAt: Long = 0
     )
     private fun validate(s: Saved) {
         require(UUID.fromString(s.sessionId).toString() == s.sessionId)
         require(s.publicationRevision.matches(Regex("[0-9a-f]{40}")))
         val c = s.checkpoint
+        require(s.createdAt >= 0 && s.finishedAt >= 0)
+        require(s.finishedAt == 0L || (c.finished && s.createdAt > 0 && s.finishedAt >= s.createdAt))
         require(c.version == 1 && c.contentDigest.matches(Regex("[0-9a-f]{64}")))
         require(s.activityIds.size in 1..50 && s.activityIds.toSet().size == s.activityIds.size)
         require(s.activityIds.all { it.matches(Regex("rev-[0-9]{4,12}")) })
@@ -59,7 +63,9 @@ internal object ReviewCheckpointCodec {
         val c = saved.checkpoint
         DataOutputStream(buffer).use { out ->
             out.write(magic)
-            out.writeInt(1)
+            out.writeInt(2)
+            out.writeLong(saved.createdAt)
+            out.writeLong(saved.finishedAt)
             out.text(saved.sessionId)
             out.text(saved.publicationRevision)
             out.text(c.contentDigest)
@@ -88,7 +94,11 @@ internal object ReviewCheckpointCodec {
         return DataInputStream(ByteArrayInputStream(payload)).use { input ->
             val header = ByteArray(8)
             input.readFully(header)
-            require(header.contentEquals(magic) && input.readInt() == 1)
+            require(header.contentEquals(magic))
+            val version = input.readInt()
+            require(version in 1..2)
+            val createdAt = if (version == 2) input.readLong() else 0L
+            val finishedAt = if (version == 2) input.readLong() else 0L
             val id = input.text(36)
             val revision = input.text(40)
             val digest = input.text(64)
@@ -106,7 +116,7 @@ internal object ReviewCheckpointCodec {
             }
             require(input.available() == 0)
             Saved(id, revision, ids.toList(), ReviewController.Checkpoint(
-                1, digest, purpose, position, finished, responses.toList())).also { validate(it) }
+                1, digest, purpose, position, finished, responses.toList()), createdAt, finishedAt).also { validate(it) }
         }
     }
     fun readBounded(input: InputStream): ByteArray {
@@ -149,7 +159,7 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         if (current != null) {
             require(current.sessionId == next.sessionId && current.publicationRevision == next.publicationRevision &&
                 current.activityIds == next.activityIds && current.checkpoint.contentDigest == next.checkpoint.contentDigest &&
-                current.checkpoint.purpose == next.checkpoint.purpose)
+                current.checkpoint.purpose == next.checkpoint.purpose && current.createdAt == next.createdAt)
             require(!current.checkpoint.finished || current == next)
         }
         val stream = file.startWrite()
@@ -198,6 +208,38 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
     fun loadArchived(sessionId: String): ReviewCheckpointCodec.Saved? = synchronized(lock) {
         require(UUID.fromString(sessionId).toString() == sessionId)
         readArchive(AtomicFile(File(archiveDir, sessionId)))
+    }
+
+    /** Bounded scan, no silent omission of damaged committed records. */
+    fun history(): List<ReviewHistory.Entry> = synchronized(lock) {
+        if (!archiveDir.exists()) return@synchronized emptyList()
+        check(archiveDir.isDirectory)
+        val ids = sortedSetOf<String>()
+        val files = java.nio.file.Files.newDirectoryStream(archiveDir.toPath())
+        files.use { entries ->
+            var count = 0
+            for (entry in entries) {
+                require(++count <= 2048) { "Archive scan limit" }
+                val name = entry.fileName.toString()
+                val id = name.removeSuffix(".bak").removeSuffix(".new")
+                require(UUID.fromString(id).toString() == id && java.nio.file.Files.isRegularFile(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                ids.add(id)
+                require(ids.size <= 1000) { "Archive session limit" }
+            }
+        }
+        var totalBytes = 0L
+        val result = ArrayList<ReviewHistory.Entry>()
+        for (id in ids) {
+            val target = AtomicFile(File(archiveDir,id))
+            val base = target.baseFile
+            val backup = File(base.path + ".bak")
+            if (!base.exists() && !backup.exists()) continue // uncommitted .new only
+            totalBytes += maxOf(base.length(),backup.length())
+            require(totalBytes <= 64L * 1024 * 1024) { "Archive read budget" }
+            val saved = requireNotNull(readArchive(target))
+            result.add(ReviewHistory.entry(saved))
+        }
+        result.sortedWith(compareByDescending<ReviewHistory.Entry> { it.finishedAt }.thenBy { it.sessionId })
     }
 
     private fun readArchive(target: AtomicFile): ReviewCheckpointCodec.Saved? {
