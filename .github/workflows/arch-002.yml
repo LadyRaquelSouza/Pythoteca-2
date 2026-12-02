@@ -163,6 +163,11 @@ jobs:
           python3 tests/prepare-suite.py prepare
           ./gradlew --no-daemon :installer:assembleDebug
           python3 tests/prepare-suite.py verify
+      - name: Compile unsigned experimental variants
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :reader:assembleExternalSigning :executor:assembleExternalSigning :installer:assembleExternalSigning
+          python3 tests/unsigned-apks.py
       - name: Collect dependency and APK inventory
         run: |
           set -euo pipefail
