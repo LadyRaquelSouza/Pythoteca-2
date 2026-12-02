@@ -2,6 +2,13 @@ plugins { id("com.android.application") }
 android {
     namespace = "br.com.pythoteca.experimental.installer"
     compileSdk = 35
+    buildTypes {
+        create("externalSigning") {
+            initWith(getByName("debug"))
+            signingConfig = null
+            matchingFallbacks += listOf("debug")
+        }
+    }
     defaultConfig {
         applicationId = "br.com.pythoteca.experimental.installer"
         minSdk = 29

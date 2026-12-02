@@ -6,6 +6,13 @@ plugins {
 android {
     namespace = "br.com.pythoteca.experimental.reader"
     compileSdk = 35
+    buildTypes {
+        create("externalSigning") {
+            initWith(getByName("debug"))
+            signingConfig = null
+            matchingFallbacks += listOf("debug")
+        }
+    }
     defaultConfig {
         testInstrumentationRunner = "br.com.pythoteca.experimental.reader.ProtocolTest"
         applicationId = "br.com.pythoteca.experimental.reader"
