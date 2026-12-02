@@ -1,3 +1,5 @@
+import java.nio.file.Files
+
 plugins { id("com.android.application") }
 android {
     namespace = "br.com.pythoteca.experimental.installer"
@@ -32,7 +34,7 @@ val checkExternalSuiteAssets by tasks.registering {
         }
         for (name in expected) {
             val file = root.resolve(name)
-            require(file.isFile && file.length() > 0 && !java.nio.file.Files.isSymbolicLink(file.toPath())) {
+            require(file.isFile && file.length() > 0 && !Files.isSymbolicLink(file.toPath())) {
                 "Invalid external Suite asset: $name"
             }
         }
