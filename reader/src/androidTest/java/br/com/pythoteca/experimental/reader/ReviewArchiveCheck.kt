@@ -73,6 +73,28 @@ internal object ReviewArchiveCheck {
             check(idle().outcome == ReviewCoordinator.Outcome.SAVED)
             check(store.load() == null && store.loadArchived(secondId) == second)
             check(store.loadArchived(firstId) == completed)
+            check(completed.createdAt > 0 && completed.finishedAt >= completed.createdAt)
+            check(second.createdAt > 0 && second.finishedAt >= second.createdAt)
+            val history = store.history()
+            check(history.size == 2 && history.map { it.sessionId }.toSet() == setOf(firstId,secondId))
+            check(history == history.sortedWith(compareByDescending<ReviewHistory.Entry> { it.finishedAt }.thenBy { it.sessionId }))
+            val firstEntry = history.single { it.sessionId == firstId }
+            check(firstEntry.purpose == ReviewSession.Purpose.RECOVERY)
+            check(firstEntry.summary == ReviewController.Summary(1,0,1,0,0,0))
+            check(firstEntry.observations.single().activityId == item.id())
+            check(history.single { it.sessionId == secondId }.summary.unanswered == 1)
+            // Reconstruct the exact v1 envelope from v2 with the timestamp fields removed.
+            val v2 = ReviewCheckpointCodec.encode(completed)
+            val oldPayload = v2.copyOfRange(0,12) + v2.copyOfRange(28,v2.size-32)
+            oldPayload[11] = 1
+            val legacy = oldPayload + java.security.MessageDigest.getInstance("SHA-256").digest(oldPayload)
+            check(ReviewCheckpointCodec.decode(legacy) == completed.copy(createdAt=0,finishedAt=0))
+            check(runCatching { ReviewCheckpointCodec.encode(completed.copy(finishedAt=completed.createdAt-1)) }.isFailure || completed.createdAt == 1L)
+            target.writeBytes(byteArrayOf(1,2,3))
+            check(runCatching { store.history() }.isFailure)
+            check(target.readBytes().contentEquals(byteArrayOf(1,2,3)))
+            target.writeBytes(ReviewCheckpointCodec.encode(second))
+            check(store.history() == history)
             check(runCatching { store.loadArchived("../bad") }.isFailure)
             android.util.Log.i("PythotecaProbe","REVIEW_ARCHIVE_OK")
         } finally {
