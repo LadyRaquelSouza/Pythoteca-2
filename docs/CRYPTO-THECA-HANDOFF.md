@@ -35,3 +35,7 @@ tests/prepare-suite.py atualmente recebe APKs debug já assinados, gera assets/r
 APK-001.4b: variante experimental unsigned e testes de ausência de assinatura, preservando o comportamento debug. APK-001.4c: contrato de transferência e montagem a partir de componentes externos autenticados. APK-001.4d: verificação de conteúdo da Suite pela Cryptotheca, antes e depois de assinar. APK-001.4e: integração com APKs reais e identidade descartável, com evidência de instalação e IPC.
 
 Este documento define o contrato; não implementa variantes nem modifica workflows.
+
+## APK-001.4e1 — transferência dos candidatos reais
+
+ARCH-002 exporta um artefato separado external-signing-candidates-<run_id>-<run_attempt>, contendo somente Reader e Executor não assinados, seus SHA256SUMS, relatórios badging, TESTED_COMMIT, VARIANT e aviso de escopo. O Installer com assets fictícios não integra esse artefato. Nenhum keystore ou senha é transferido. O identificador do commit identifica o checkout efetivamente compilado (em PR pode ser commit de merge de teste); não equivale automaticamente à revisão main aprovada. O artefato é candidato à revisão independente, não publicação nem prova de execução dos binários unsigned. Confirmar proveniência, revisão, ferramentas, digests e evidência ELF da variante antes de aceitar assinatura. Os testes runtime debug existentes não qualificam estes bytes. APK-001.4e2 deverá conferir os candidatos reais na Cryptotheca e organizar montagem externa, sem executar Gradle no ambiente com acesso ao cofre.
