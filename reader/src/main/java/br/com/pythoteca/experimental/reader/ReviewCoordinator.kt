@@ -70,6 +70,19 @@ internal class ReviewCoordinator private constructor(
         return Outcome.SAVED
     }
 
+    fun archive(): Outcome {
+        if (uncertain) return Outcome.RELOAD_REQUIRED
+        if (!controller.finished) return Outcome.REJECTED
+        val committed = try { store.archive(saved) } catch (_: Exception) { false }
+        if (!committed) {
+            uncertain = true
+            return Outcome.RELOAD_REQUIRED
+        }
+        // This instance is no longer the active session.
+        uncertain = true
+        return Outcome.SAVED
+    }
+
     companion object {
         fun start(store: ReviewCheckpointStore, revision: String,
                   selected: List<ReviewBank.Activity>, purpose: ReviewSession.Purpose): ReviewCoordinator {

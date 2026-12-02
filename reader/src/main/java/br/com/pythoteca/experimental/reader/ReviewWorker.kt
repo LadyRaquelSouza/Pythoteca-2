@@ -82,6 +82,21 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         }
     }
 
+    /** Explicitly archive a completed session, then expose the empty active slot. */
+    fun archive(expected: State): Boolean = enqueue(expected) {
+        val current = coordinator
+        if (current == null || current.view() != expected.view) {
+            State(view = current?.view(), outcome = ReviewCoordinator.Outcome.REJECTED,
+                error = current == null)
+        } else {
+            val outcome = current.archive()
+            if (outcome == ReviewCoordinator.Outcome.SAVED) {
+                coordinator = null
+                State(outcome = outcome)
+            } else State(view = current.view(), outcome = outcome)
+        }
+    }
+
     companion object {
         @Volatile private var instance: ReviewWorker? = null
         fun get(context: Context): ReviewWorker = synchronized(this) {
