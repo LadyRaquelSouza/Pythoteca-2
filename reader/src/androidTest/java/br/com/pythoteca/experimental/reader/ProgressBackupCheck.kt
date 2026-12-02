@@ -7,6 +7,7 @@ object ProgressBackupCheck {
     @JvmStatic fun run(context: Context) {
         ReviewSessionCheck.run()
         ReviewControllerCheck.run()
+        ReviewCheckpointStoreCheck.run(context)
         val ids = GuidedTrail.orderedIds
         check(ids.size == 45 && ids.toSet().size == 45)
         check(GuidedTrail.stages.map { it.ids.size } == listOf(6,7,8,7,7,6,4))
