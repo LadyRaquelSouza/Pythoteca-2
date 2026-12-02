@@ -213,6 +213,8 @@ jobs:
           printf '%s\n' externalSigning > external-signing-candidates/VARIANT
           printf '%s\n' 'Experimental unsigned candidates; not installable; not runtime-tested; independent approval required.' > external-signing-candidates/README.txt
           (cd external-signing-candidates && sha256sum reader.unsigned.apk executor.unsigned.apk > SHA256SUMS && sha256sum -c SHA256SUMS)
+          python3 tests/qualify-external-native.py | tee external-signing-candidates/NATIVE-QUALIFICATION.txt
+          (cd external-signing-candidates && sha256sum -c SHA256SUMS)
           echo EXTERNAL_SIGNING_HANDOFF_OK
       - name: Upload unsigned candidates for independent approval
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
