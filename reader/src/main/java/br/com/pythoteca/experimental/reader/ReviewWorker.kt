@@ -11,29 +11,34 @@ import kotlinx.coroutines.flow.asStateFlow
  * Only one operation in flight; callers observe the current state after reattachment.
  * Production navigation is not connected yet.
  */
-internal class ReviewWorker private constructor(private val store: ReviewCheckpointStore) {
+internal class ReviewWorker private constructor(private val store: ReviewCheckpointStore, private val beforeOperation: () -> Unit = {}) {
     data class State(
         val busy: Boolean = false,
         val view: ReviewCoordinator.View? = null,
         val outcome: ReviewCoordinator.Outcome? = null,
-        val error: Boolean = false
+        val error: Boolean = false,
+        val generation: Long = 0,
+        val workerId: String = ""
     )
     private val executor = Executors.newSingleThreadExecutor()
-    private val mutableState = MutableStateFlow(State())
+    private val workerId = java.util.UUID.randomUUID().toString()
+    private val mutableState = MutableStateFlow(State(workerId = workerId))
+    private var closed = false
     val state: StateFlow<State> = mutableState.asStateFlow()
     private var coordinator: ReviewCoordinator? = null // worker thread only
     private val gate = Any()
 
-    private fun enqueue(operation: () -> State): Boolean = synchronized(gate) {
-        if (mutableState.value.busy) return@synchronized false
+    private fun enqueue(expected: State? = null, operation: () -> State): Boolean = synchronized(gate) {
         val before = mutableState.value
+        if (closed || before.busy || before.generation == Long.MAX_VALUE) return@synchronized false
+        if (expected != null && (expected.busy || expected != before)) return@synchronized false
         mutableState.value = before.copy(busy = true, outcome = null, error = false)
         executor.execute {
-            val next = try { operation() } catch (_: Exception) {
+            val next = try { beforeOperation(); operation() } catch (_: Exception) {
                 coordinator = null
                 State(view = before.view, error = true)
             }
-            synchronized(gate) { mutableState.value = next }
+            synchronized(gate) { mutableState.value = next.copy(generation = before.generation + 1, workerId = workerId) }
         }
         true
     }
@@ -66,9 +71,9 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
     }
 
     /** Stale UI actions must not target a different session or question. */
-    fun apply(expected: ReviewCoordinator.View, action: ReviewCoordinator.Action): Boolean = enqueue {
+    fun apply(expected: State, action: ReviewCoordinator.Action): Boolean = enqueue(expected) {
         val current = coordinator
-        if (current == null || current.view() != expected) {
+        if (current == null || current.view() != expected.view) {
             State(view = current?.view(), outcome = ReviewCoordinator.Outcome.REJECTED,
                 error = current == null)
         } else {
@@ -83,12 +88,14 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
             instance ?: ReviewWorker(ReviewCheckpointStore(context.applicationContext)).also { instance = it }
         }
         /** Isolated test slot; never use the production checkpoint for probes. */
-        fun isolated(store: ReviewCheckpointStore): ReviewWorker = ReviewWorker(store)
+        fun isolated(store: ReviewCheckpointStore, beforeOperation: () -> Unit = {}): ReviewWorker =
+            ReviewWorker(store, beforeOperation)
     }
     /** Test-only lifecycle; production singleton is never shut down by an Activity. */
     internal fun closeIsolated() {
         synchronized(gate) {
             check(this !== instance && !mutableState.value.busy)
+            closed = true
             executor.shutdown()
         }
     }

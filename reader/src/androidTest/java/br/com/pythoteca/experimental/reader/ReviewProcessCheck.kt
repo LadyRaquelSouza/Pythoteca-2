@@ -33,7 +33,7 @@ object ReviewProcessCheck {
             return worker.state.value.also { check(!it.busy && !it.error) }
         }
         fun apply(action: ReviewCoordinator.Action): ReviewCoordinator.View {
-            check(worker.apply(requireNotNull(idle().view),action))
+            check(worker.apply(idle(),action))
             val state = idle()
             check(state.outcome == ReviewCoordinator.Outcome.SAVED)
             return requireNotNull(state.view)
