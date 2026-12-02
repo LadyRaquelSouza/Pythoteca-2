@@ -28,3 +28,8 @@ run_progress() {
 run_progress progress-seed STUDY_PROCESS_SEED_OK
 adb shell am force-stop "$reader"
 run_progress progress-verify STUDY_PROCESS_RECOVERY_OK STUDY_SCHEMA_COMPATIBILITY_OK
+
+# Review checkpoints must also survive a distinct process.
+run_progress review-seed REVIEW_PROCESS_SEED_OK
+adb shell am force-stop "$reader"
+run_progress review-verify REVIEW_PROCESS_RECOVERY_OK
