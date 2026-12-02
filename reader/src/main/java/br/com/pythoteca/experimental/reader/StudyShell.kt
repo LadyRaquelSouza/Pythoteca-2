@@ -172,7 +172,12 @@ internal fun StudyShell(status: String, onPing: () -> Unit, onPython: () -> Unit
                             }
                             Destination.TRAIL -> GuidedTrailPanel(publication, progressStore, catalogStatus, catalogBusy, onRefreshCatalog) { lessonId = it }
                             Destination.MULTI -> PendingPanel("Multidisciplinas", "Trilhas complementares que integram conhecimentos de várias disciplinas. O acervo ainda não está conectado.")
-                            Destination.REVIEW -> PendingPanel("Revisão", "As atividades de revisão serão disponibilizadas após a integração do catálogo e do progresso.")
+                            Destination.REVIEW -> ReviewSetup(
+                                disciplines = listOf("arquitetura", "portugol", "java", "sistemas_operacionais", "ti", "modelagem_dados", "python").zip(disciplines).toMap(),
+                                availableFormats = emptySet(),
+                                bankReady = false,
+                                onStart = { error("No authenticated review bank connected") }
+                            )
                             Destination.LAB -> PendingPanel("Laboratórios", "Os motores estão em validação. A execução de código do estudante ainda não está habilitada.")
                             Destination.DATA -> {
                                 Text("Dados e preferências", style = MaterialTheme.typography.headlineSmall)
