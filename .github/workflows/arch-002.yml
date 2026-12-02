@@ -32,6 +32,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
+          python3 tests/test-external-suite.py
           python3 tests/ci-scope.py --test
           python3 tests/sdk-image-cache.py --test
           python3 tests/ci-metrics.py --test
