@@ -1,0 +1,165 @@
+package br.com.pythoteca.experimental.reader
+
+import android.content.Context
+import android.util.AtomicFile
+import java.io.*
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
+import java.util.UUID
+
+/** Local checkpoint envelope. Digest detects damage, not authenticity. */
+internal object ReviewCheckpointCodec {
+    const val MAX_BYTES = 14 * 1024 * 1024
+    private val magic = "PYTHREV1".toByteArray(Charsets.US_ASCII)
+    data class Saved(
+        val sessionId: String,
+        val publicationRevision: String,
+        val activityIds: List<String>,
+        val checkpoint: ReviewController.Checkpoint
+    )
+    private fun validate(s: Saved) {
+        require(UUID.fromString(s.sessionId).toString() == s.sessionId)
+        require(s.publicationRevision.matches(Regex("[0-9a-f]{40}")))
+        val c = s.checkpoint
+        require(c.version == 1 && c.contentDigest.matches(Regex("[0-9a-f]{64}")))
+        require(s.activityIds.size in 1..50 && s.activityIds.toSet().size == s.activityIds.size)
+        require(s.activityIds.all { it.matches(Regex("rev-[0-9]{4,12}")) })
+        require(c.responses.size == s.activityIds.size && c.position in s.activityIds.indices)
+        c.responses.forEach {
+            require(it.draft.length <= 65536 && it.hintsShown in 0..32)
+        }
+    }
+    private fun DataOutputStream.text(s: String) {
+        val b = Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(s))
+        require(b.remaining() <= 262144)
+        val raw = ByteArray(b.remaining())
+        b.get(raw)
+        writeInt(raw.size)
+        write(raw)
+    }
+    private fun DataInputStream.text(max: Int): String {
+        val n = readInt()
+        require(n in 0..max && n <= available())
+        val b = ByteArray(n)
+        readFully(b)
+        return Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(b)).toString()
+    }
+    private fun DataInputStream.flag(): Boolean = when (readUnsignedByte()) {
+        0 -> false
+        1 -> true
+        else -> throw IllegalArgumentException("Invalid flag")
+    }
+    fun encode(saved: Saved): ByteArray {
+        validate(saved)
+        val buffer = ByteArrayOutputStream()
+        val c = saved.checkpoint
+        DataOutputStream(buffer).use { out ->
+            out.write(magic)
+            out.writeInt(1)
+            out.text(saved.sessionId)
+            out.text(saved.publicationRevision)
+            out.text(c.contentDigest)
+            out.text(c.purpose.name)
+            out.writeInt(c.position)
+            out.writeBoolean(c.finished)
+            out.writeInt(saved.activityIds.size)
+            saved.activityIds.forEachIndexed { i, id ->
+                val response = c.responses[i]
+                out.text(id)
+                out.text(response.draft)
+                out.text(response.result.name)
+                out.writeInt(response.hintsShown)
+                out.writeBoolean(response.solutionSeen)
+                require(buffer.size() <= MAX_BYTES - 32)
+            }
+        }
+        val payload = buffer.toByteArray()
+        return payload + MessageDigest.getInstance("SHA-256").digest(payload)
+    }
+    fun decode(bytes: ByteArray): Saved {
+        require(bytes.size in 48..MAX_BYTES)
+        val payload = bytes.copyOfRange(0, bytes.size - 32)
+        require(MessageDigest.isEqual(MessageDigest.getInstance("SHA-256").digest(payload),
+            bytes.copyOfRange(bytes.size - 32, bytes.size)))
+        return DataInputStream(ByteArrayInputStream(payload)).use { input ->
+            val header = ByteArray(8)
+            input.readFully(header)
+            require(header.contentEquals(magic) && input.readInt() == 1)
+            val id = input.text(36)
+            val revision = input.text(40)
+            val digest = input.text(64)
+            val purpose = ReviewSession.Purpose.valueOf(input.text(32))
+            val position = input.readInt()
+            val finished = input.flag()
+            val count = input.readInt()
+            require(count in 1..50)
+            val ids = ArrayList<String>(count)
+            val responses = ArrayList<ReviewController.Response>(count)
+            repeat(count) {
+                ids.add(input.text(16))
+                responses.add(ReviewController.Response(input.text(262144),
+                    ReviewController.Result.valueOf(input.text(32)), input.readInt(), input.flag()))
+            }
+            require(input.available() == 0)
+            Saved(id, revision, ids.toList(), ReviewController.Checkpoint(
+                1, digest, purpose, position, finished, responses.toList())).also { validate(it) }
+        }
+    }
+    fun readBounded(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        while (true) {
+            val n = input.read(chunk, 0, minOf(chunk.size, MAX_BYTES - out.size() + 1))
+            if (n < 0) break
+            require(n in 1..(MAX_BYTES - out.size()))
+            out.write(chunk, 0, n)
+        }
+        return out.toByteArray()
+    }
+}
+
+/** One checkpoint slot per store. Process-local serialization; worker thread only.
+ * No public API, backup integration or production caller yet.
+ */
+internal class ReviewCheckpointStore(context: Context, name: String = "review-active-v1") {
+    private val file: AtomicFile
+    init {
+        require(name.matches(Regex("[a-z0-9-]{1,64}")))
+        file = AtomicFile(File(context.applicationContext.noBackupFilesDir, name))
+    }
+    fun load(): ReviewCheckpointCodec.Saved? = synchronized(lock) { read() }
+    private fun read(): ReviewCheckpointCodec.Saved? {
+        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
+        return file.openRead().use { ReviewCheckpointCodec.decode(ReviewCheckpointCodec.readBounded(it)) }
+    }
+    /** Compare previous state to prevent stale writers and accidental session replacement.
+     * Failure or corruption is not interpreted as an empty slot.
+     */
+    fun save(expected: ReviewCheckpointCodec.Saved?, next: ReviewCheckpointCodec.Saved): Boolean = synchronized(lock) {
+        val encoded = ReviewCheckpointCodec.encode(next)
+        val current = read()
+        if (current != expected) return@synchronized false
+        if (current != null) {
+            require(current.sessionId == next.sessionId && current.publicationRevision == next.publicationRevision &&
+                current.activityIds == next.activityIds && current.checkpoint.contentDigest == next.checkpoint.contentDigest &&
+                current.checkpoint.purpose == next.checkpoint.purpose)
+            require(!current.checkpoint.finished || current == next)
+        }
+        val stream = file.startWrite()
+        try {
+            stream.write(encoded)
+            stream.fd.sync()
+            file.finishWrite(stream)
+        } catch (e: Exception) {
+            file.failWrite(stream)
+            throw e
+        }
+        // Android AtomicFile may log rather than throw some rename errors.
+        read() == next
+    }
+    companion object { private val lock = Any() }
+}
