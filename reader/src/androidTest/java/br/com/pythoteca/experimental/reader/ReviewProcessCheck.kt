@@ -1,0 +1,84 @@
+package br.com.pythoteca.experimental.reader
+
+import android.content.Context
+import android.os.Process
+import android.os.SystemClock
+import android.util.AtomicFile
+import br.com.pythoteca.experimental.reader.catalog.ReviewBank
+import java.io.File
+
+/** Only synthetic data in a dedicated test slot. */
+object ReviewProcessCheck {
+    private const val NAME = "review-process-probe-v1"
+    private const val PREFS = "review-process-probe-meta-v1"
+
+    @JvmStatic fun run(context: Context, mode: String): String {
+        val file = AtomicFile(File(context.noBackupFilesDir, NAME))
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val store = ReviewCheckpointStore(context, NAME)
+        val revision = "a".repeat(40)
+        val quiz = ReviewBank.Activity("rev-0001","Sintética",listOf("aula101"),
+            listOf("arquitetura"),"arquitetura",listOf("Objetivo"),"teste",1,
+            "quiz","Escolha",listOf("Pista"),"Referência","Explicação",2,
+            listOf(ReviewBank.Option("a","A"),ReviewBank.Option("b","B")),"b")
+        val text = ReviewBank.Activity("rev-0002","Discursiva",listOf("aula101"),
+            listOf("arquitetura"),"arquitetura",listOf("Objetivo"),"teste",2,
+            "text","Explique",listOf("Pista textual"),"Referência textual","Explicação textual",
+            3,emptyList(),null)
+        val items = listOf(quiz,text)
+        val worker = ReviewWorker.isolated(store)
+        fun idle(): ReviewWorker.State {
+            val deadline = SystemClock.elapsedRealtime() + 20000
+            while (worker.state.value.busy && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(10)
+            return worker.state.value.also { check(!it.busy && !it.error) }
+        }
+        fun apply(action: ReviewCoordinator.Action): ReviewCoordinator.View {
+            check(worker.apply(requireNotNull(idle().view),action))
+            val state = idle()
+            check(state.outcome == ReviewCoordinator.Outcome.SAVED)
+            return requireNotNull(state.view)
+        }
+        try {
+            if (mode == "review-seed") {
+                file.delete()
+                check(prefs.edit().clear().commit())
+                check(worker.start(revision,items,ReviewSession.Purpose.DIAGNOSTIC))
+                val initial = requireNotNull(idle().view)
+                apply(ReviewCoordinator.Action.Draft("b"))
+                apply(ReviewCoordinator.Action.Hint)
+                apply(ReviewCoordinator.Action.Submit)
+                apply(ReviewCoordinator.Action.Move(1))
+                apply(ReviewCoordinator.Action.Draft("Rascunho: ação e memória 🐍"))
+                val view = apply(ReviewCoordinator.Action.Solution)
+                check(view.position == 1 && view.summary.correct == 1 && view.summary.assisted == 2)
+                check(prefs.edit().putInt("pid",Process.myPid()).putString("session",initial.sessionId).commit())
+                return "REVIEW_PROCESS_SEED_OK"
+            }
+            check(mode == "review-verify")
+            val oldPid = prefs.getInt("pid",-1)
+            check(oldPid > 0 && oldPid != Process.myPid()) { "Expected distinct reader processes" }
+            check(worker.resume(revision,items))
+            val view = requireNotNull(idle().view)
+            check(view.sessionId == prefs.getString("session",null))
+            check(view.purpose == ReviewSession.Purpose.DIAGNOSTIC && view.position == 1 && !view.finished)
+            check(view.response.draft == "Rascunho: ação e memória 🐍")
+            check(view.response.result == ReviewController.Result.UNANSWERED)
+            check(view.solution == "Referência textual" && view.response.solutionSeen)
+            check(view.summary == ReviewController.Summary(2,1,1,0,0,2))
+            val previous = apply(ReviewCoordinator.Action.Move(0))
+            check(previous.response.draft == "b" && previous.response.result == ReviewController.Result.CORRECT)
+            check(previous.hints == listOf("Pista"))
+            apply(ReviewCoordinator.Action.Move(1))
+            apply(ReviewCoordinator.Action.SelfReview)
+            val terminal = apply(ReviewCoordinator.Action.Finish)
+            check(terminal.finished && terminal.summary == ReviewController.Summary(2,0,1,0,1,2))
+            return "REVIEW_PROCESS_RECOVERY_OK"
+        } finally {
+            if (!worker.state.value.busy) worker.closeIsolated()
+            if (mode == "review-verify") {
+                file.delete()
+                check(prefs.edit().clear().commit())
+            }
+        }
+    }
+}

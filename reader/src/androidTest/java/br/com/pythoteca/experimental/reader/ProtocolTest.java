@@ -28,6 +28,11 @@ public class ProtocolTest extends Instrumentation {
                 finish(Activity.RESULT_OK,result);
                 return;
             }
+            if ("review-seed".equals(mode) || "review-verify".equals(mode)) {
+                result.putString("stream", ReviewProcessCheck.run(c, mode));
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if ("catalog-tls".equals(mode)) {
                 br.com.pythoteca.experimental.reader.catalog.AndroidCatalogTlsCheck.run();
                 result.putString("stream","CATALOG_TLS_NEGATIVE_OK");
