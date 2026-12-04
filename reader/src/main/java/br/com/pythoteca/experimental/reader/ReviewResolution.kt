@@ -53,13 +53,11 @@ internal fun ReviewResolution(controller: ReviewController, onClose: () -> Unit)
             if (controller.draft(it)) revision++
         }, enabled = editable, label = { Text("Sua resposta") },
             minLines = 3, modifier = Modifier.fillMaxWidth())
-        Button(enabled = editable && response.draft.isNotBlank() && response.solutionSeen,
-            onClick = { if (controller.selfReview()) revision++ }) { Text("Registrar autoavaliação") }
-        if (editable && !response.solutionSeen) Text("Compare sua resposta com a referência antes de registrar a autoavaliação.")
+        if (editable) Text("Resposta em rascunho. Avaliação discursiva ainda indisponível.")
     }
     when (response.result) {
         ReviewController.Result.CORRECT -> Text("Resposta correta")
-        ReviewController.Result.INCORRECT -> Text("Resposta incorreta")
+        ReviewController.Result.INCORRECT -> Text("Resposta incorreta. A referência permanece bloqueada.")
         ReviewController.Result.SELF_REVIEWED -> Text("Autoavaliação registrada")
         ReviewController.Result.UNANSWERED -> Unit
     }
@@ -70,11 +68,11 @@ internal fun ReviewResolution(controller: ReviewController, onClose: () -> Unit)
         }) { Text("Mostrar próxima pista") }
         controller.revealedHints().forEachIndexed { index, hint -> Text("Pista ${index + 1}: $hint") }
     }
-    if (!response.solutionSeen) {
+    if (controller.canConsult() && !response.solutionSeen) {
         OutlinedButton(onClick = { if (controller.revealSolution() != null) revision++ }) {
             Text("Consultar referência")
         }
-    } else controller.revealedSolution()?.let {
+    } else if (controller.canConsult()) controller.revealedSolution()?.let {
         Text("Resposta de referência", style = MaterialTheme.typography.titleMedium)
         Text(it)
     }
