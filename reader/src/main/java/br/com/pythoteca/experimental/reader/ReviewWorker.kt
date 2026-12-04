@@ -18,8 +18,11 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         val outcome: ReviewCoordinator.Outcome? = null,
         val error: Boolean = false,
         val generation: Long = 0,
-        val workerId: String = ""
+        val workerId: String = "",
+        val recommendationStatus: RecommendationStatus? = null,
+        val recommendations: List<ReviewSession.Recommendation> = emptyList()
     )
+    enum class RecommendationStatus { STARTED, NO_ELIGIBLE, HISTORY_UNAVAILABLE, SLOT_OCCUPIED }
     private val executor = Executors.newSingleThreadExecutor()
     private val workerId = java.util.UUID.randomUUID().toString()
     private val mutableState = MutableStateFlow(State(workerId = workerId))
@@ -58,6 +61,54 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
             val next = ReviewCoordinator.start(store, revision, copy, purpose)
             coordinator = next
             State(view = next.view())
+        }
+    }
+
+    /** Explicit opt-in; never silently replace unavailable history with empty evidence.
+     * Caller supplies authenticated bank and verified current module eligibility.
+     * Editorial v1 supports only quiz and text; no executable capability advertised.
+     */
+    fun startRecommended(expected: State, revision: String, bank: List<ReviewBank.Activity>,
+                         availableModules: Set<String>, knownModules: Set<String>,
+                         request: ReviewSession.Request): Boolean {
+        require(revision.matches(Regex("[0-9a-f]{40}")))
+        require(bank.size <= 20000)
+        require(request.purpose == ReviewSession.Purpose.RECOVERY)
+        val copy = snapshot(bank)
+        val available = availableModules.toSet()
+        val known = knownModules.toSet()
+        val options = request.copy(formats = request.formats.toSet())
+        return enqueue(expected) {
+            if (store.load() != null) {
+                State(view = coordinator?.view(), recommendationStatus = RecommendationStatus.SLOT_OCCUPIED)
+            } else {
+                val history = try { store.history() } catch (_: Exception) { null }
+                if (history == null) {
+                    State(view = coordinator?.view(), recommendationStatus = RecommendationStatus.HISTORY_UNAVAILABLE)
+                } else {
+                    val candidates = copy.map { a ->
+                        ReviewSession.Activity(a.id(), java.util.Set.copyOf(a.modules()),
+                            java.util.Set.copyOf(a.disciplines()), a.primaryDiscipline(), a.family(),
+                            a.difficulty(), when (a.format()) {
+                                "quiz" -> ReviewSession.Format.SINGLE_CHOICE
+                                "text" -> ReviewSession.Format.TEXT
+                                else -> error("Unsupported review format")
+                            })
+                    }
+                    val ranked = ReviewSession.recommend(candidates, available, known, options,
+                        revision, ReviewEvidence.consolidate(history, revision))
+                    if (ranked.isEmpty()) {
+                        State(recommendationStatus = RecommendationStatus.NO_ELIGIBLE)
+                    } else {
+                        val byId = copy.associateBy { it.id() }
+                        val selected = ranked.map { byId.getValue(it.activity.id) }
+                        val next = ReviewCoordinator.start(store, revision, selected, options.purpose)
+                        coordinator = next
+                        State(view = next.view(), recommendationStatus = RecommendationStatus.STARTED,
+                            recommendations = java.util.List.copyOf(ranked))
+                    }
+                }
+            }
         }
     }
 
