@@ -254,6 +254,19 @@ object ReaderInteractionCheck {
                     }
                 }
                 node("Atividade 1 de 2")
+                fun protectedContentAbsent() {
+                    instrumentation.waitForIdleSync()
+                    fun inspect(n: AccessibilityNodeInfo?, depth: Int) {
+                        if (n == null || depth > 40) return
+                        val labels = listOf(n.text?.toString(),n.contentDescription?.toString())
+                        check(labels.none { it in setOf("Consultar referência","Referência sintética",
+                            "Referência discursiva","Feedback sintético","Feedback discursivo","Mostrar próxima pista",
+                            "Registrar autoavaliação") }) { "Protected review content exposed: $labels" }
+                        for (i in 0 until n.childCount) inspect(n.getChild(i),depth+1)
+                    }
+                    inspect(instrumentation.uiAutomation.rootInActiveWindow,0)
+                }
+                protectedContentAbsent()
                 click("○ Certa")
                 click("Conferir resposta")
                 node("Resposta correta")
@@ -264,6 +277,7 @@ object ReaderInteractionCheck {
                 click("Próxima")
                 node("Atividade 2 de 2")
                 node("Resposta em rascunho. Avaliação discursiva ainda indisponível.")
+                protectedContentAbsent()
                 click("Anterior")
                 node("● Certa")
                 node("Resposta correta")
