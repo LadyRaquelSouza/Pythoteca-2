@@ -69,3 +69,29 @@ Concluir incrementos independentes de REVIEW e APK já em curso; em paralelo aco
 - [Consolidação editorial da Library](https://github.com/LadyRaquelSouza/Pythoteca-Library/blob/main/docs/editorial/multidisciplinas-consolidacao.md)
 - [STUDY-001](../../development/STUDY-001.md), [REVIEW-001](../../development/REVIEW-001.md), [CATALOG-V2](../../development/CATALOG-V2.md), [CATALOG-CRYPTO-THECA](../../development/CATALOG-CRYPTO-THECA.md), [LANG-001](../../development/LANG-001.md), [handoff APK](../../CRYPTO-THECA-HANDOFF.md).
 - A frente Cryptotheca mantém seu próprio registro de encaminhamento, em repositório separado. Não reproduzir material privado ou segredos neste documento público.
+
+## Complemento: confrontação técnica do modelo semântico 0.1
+
+03/12/2026. Origem: [modelo semântico 0.1 da Library](https://github.com/LadyRaquelSouza/Pythoteca-Library/blob/ab3d065a1148b951877b6bcde8778122092cf500/docs/editorial/multidisciplinas-modelo-semantico.md), PR 102 incorporado após CI duplo. Base técnica examinada: 88914de2a46f6fae7cb6ff34a5cf01d6dfa4c32d. Proposta para revisão, não aprovação de implementação.
+
+| Componente observado | Diferença em relação ao modelo | Encaminhamento |
+|---|---|---|
+| CatalogMetadata / CatalogJson | schema 2, chaves fechadas, IDs aula[0-9]{2,8}, caminho derivado modules/ | preservar parser v2; definir índice tipado multiacervo e decodificador separado, sem ampliar regex/allowlist indiscriminadamente |
+| CatalogTrust / CatalogPublisher | PYTHCAT2, 60 bytes, RSA3072, digest do único índice; preparação e verificação específicas | novo contrato explícito, versão/finalidade vinculadas, compatibilidade e ativação coerente; não interpretar extensão como v2 |
+| StudyLesson / LessonParser | capítulos e exercícios quiz/text de aula, parser limitado | domínio imutável de trilha/unidade/capítulo/projeto/entrega/critério, decoder fechado; reutilizar primitivas de parsing somente após revisão dos limites |
+| ReviewBank | lotes e atividades com IDs próprios e metadados esperados; não autentica publicação | conservar motor e identidade da revisão, integrar apenas por contrato autenticado; não tratar projeto como lote de exercícios |
+| StudyProgress / ProgressBackup | store v1 com pares aula/exercício, posição de capítulo, histórico e backup delimitado | namespace e store/migração próprios de Multi, posições de tela distintas de IDs; manter restore e histórico existentes; avaliar revisão de conteúdo e backup versionado |
+
+### Decisões solicitadas (LIB-INT-01/02/04/05/06)
+
+- A1: escolher representação de blocos inertes, tabelas, listas e código com whitespace; links externos só por ação explícita; visibilidade de pistas/soluções definida por papel, não pelo tipo.
+- A2: acordar identidade estável por entidade, registro de aliases/tombstones, revisão de conteúdo e mapeamento explícito de migração; preservar rascunhos e histórico; sem remapeamento por posição ou título.
+- A3: separar leitura, progresso, autoavaliação qualitativa, critérios textuais e rubricas pontuadas; entregar referência por segmento de capítulo, sem duplicar entrega 3 quando em duas seções. Não inventar nota automática.
+- A4: acordar limites defensivos por tipo e totais; medidas de corpus não são limites Android. Rejeitar chaves duplicadas, versão/tipo desconhecido, IDs duplicados, referências quebradas, ciclos, overflow e caminhos inválidos. Testar aquisição, cache e atualização sem mistura de revisões; não substituir catálogo ativo por candidato incompleto.
+- A5: confirmar integração com modos de estudo e matriz de capacidades; consulta livre, percurso principal e revisão preservados; Multi independente. Java 8 curricular, execução opcional e isolada, sem inferência de executabilidade a partir de linguagem. Revisão Swing após ambiente estabilizado.
+
+### Aceite mínimo do piloto
+
+Do bit à imagem: seis unidades, 46 capítulos, 33 atividades, quatro entregas; ordem recomendada A,B,C,E,D,F, E independente de D. Conferir relações no plano. Testar leitura de todos os capítulos, tabelas e código sem truncamento, pista/solução por ação, seis critérios qualitativos com retomada, progresso independente, consulta livre mesmo sem capacidade executável, atualização com revisão incompatível e preservação de respostas. Exercícios de aula e revisão atuais continuam com seus oráculos. Fixtures negativas e positivas de contrato compartilhadas com Library e Cryptotheca; execução Android física e validação criptográfica descartável em marcos próprios.
+
+Pontos ainda abertos: serialização, IDs definitivos, representação de texto enriquecido, revisão de progresso, limites, versão/envelope, política de atualização. Registrar decisão e evidências em STUDY/MULTI/DATA/CATALOG conforme responsável. Este complemento não altera código nem autoriza implementação ou produção. Revisão documental e de componentes selecionados, não auditoria integral.
