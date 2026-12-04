@@ -135,7 +135,14 @@ internal object ReviewCheckpointCodec {
 /** One checkpoint slot per store. Process-local serialization; worker thread only.
  * No public API, backup integration or production caller yet.
  */
-internal class ReviewCheckpointStore(context: Context, name: String = "review-active-v1") {
+internal class ReviewCheckpointStore(context: Context, name: String = "review-active-v1",
+    private val budget: ArchiveBudget = ArchiveBudget()) {
+    data class ArchiveBudget(val sessions: Int = 1000, val bytes: Long = 64L * 1024 * 1024) {
+        init { require(sessions in 1..1000 && bytes in 1..64L*1024*1024) }
+    }
+    data class ArchiveUsage(val sessions: Int, val bytes: Long)
+    private data class Inventory(val ids: Set<String>, val usage: ArchiveUsage)
+    class ArchiveFull : IOException("Review archive budget exhausted")
     private val file: AtomicFile
     private val archiveDir: File
     init {
@@ -189,6 +196,10 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
             require(existing == expected) { "Archive identity conflict" }
         } else {
             if (current == null) return@synchronized false
+            val inventory = inventory()
+            // Charge even interrupted temporary files; never evict old sessions.
+            if ((expected.sessionId !in inventory.ids && inventory.usage.sessions >= budget.sessions) ||
+                bytes.size.toLong() > budget.bytes - inventory.usage.bytes) throw ArchiveFull()
             check(archiveDir.isDirectory || archiveDir.mkdirs()) { "Cannot create archive directory" }
             val stream = target.startWrite()
             try {
@@ -210,33 +221,42 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         readArchive(AtomicFile(File(archiveDir, sessionId)))
     }
 
-    /** Bounded scan, no silent omission of damaged committed records. */
-    fun history(): List<ReviewHistory.Entry> = synchronized(lock) {
-        if (!archiveDir.exists()) return@synchronized emptyList()
-        check(archiveDir.isDirectory)
+    /** Metadata-only inventory; counts physical files including recovery sidecars. */
+    private fun inventory(): Inventory {
+        if (!archiveDir.exists()) return Inventory(emptySet(), ArchiveUsage(0,0))
+        check(java.nio.file.Files.isDirectory(archiveDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
         val ids = sortedSetOf<String>()
-        val files = java.nio.file.Files.newDirectoryStream(archiveDir.toPath())
-        files.use { entries ->
+        var totalBytes = 0L
+        java.nio.file.Files.newDirectoryStream(archiveDir.toPath()).use { entries ->
             var count = 0
             for (entry in entries) {
                 require(++count <= 2048) { "Archive scan limit" }
                 val name = entry.fileName.toString()
                 val id = name.removeSuffix(".bak").removeSuffix(".new")
-                require(UUID.fromString(id).toString() == id && java.nio.file.Files.isRegularFile(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                require(UUID.fromString(id).toString() == id &&
+                    name in setOf(id, "$id.bak", "$id.new") &&
+                    java.nio.file.Files.isRegularFile(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS))
                 ids.add(id)
-                require(ids.size <= 1000) { "Archive session limit" }
+                totalBytes = Math.addExact(totalBytes, java.nio.file.Files.size(entry))
             }
         }
-        var totalBytes = 0L
+        return Inventory(ids, ArchiveUsage(ids.size,totalBytes))
+    }
+
+    fun archiveUsage(): ArchiveUsage = synchronized(lock) { inventory().usage }
+
+    /** Read one record at a time under the same budget used for admission.
+     * Existing over-budget archives remain untouched and individually readable.
+     */
+    fun history(): List<ReviewHistory.Entry> = synchronized(lock) {
+        val inventory = inventory()
+        require(inventory.usage.sessions <= budget.sessions && inventory.usage.bytes <= budget.bytes) {
+            "Archive read budget"
+        }
         val result = ArrayList<ReviewHistory.Entry>()
-        for (id in ids) {
+        for (id in inventory.ids) {
             val target = AtomicFile(File(archiveDir,id))
-            val base = target.baseFile
-            val backup = File(base.path + ".bak")
-            if (!base.exists() && !backup.exists()) continue // uncommitted .new only
-            totalBytes += maxOf(base.length(),backup.length())
-            require(totalBytes <= 64L * 1024 * 1024) { "Archive read budget" }
-            val saved = requireNotNull(readArchive(target))
+            val saved = readArchive(target) ?: continue // uncommitted .new only
             result.add(ReviewHistory.entry(saved))
         }
         result.sortedWith(compareByDescending<ReviewHistory.Entry> { it.finishedAt }.thenBy { it.sessionId })
