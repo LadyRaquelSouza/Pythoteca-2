@@ -28,7 +28,7 @@ internal class ReviewCoordinator private constructor(
         val hints: List<String>, val solution: String?, val feedback: String?,
         val summary: ReviewController.Summary, val finished: Boolean, val requiresReload: Boolean
     )
-    enum class Outcome { SAVED, REJECTED, RELOAD_REQUIRED }
+    enum class Outcome { SAVED, REJECTED, RELOAD_REQUIRED, ARCHIVE_FULL }
     sealed interface Action {
         data class Move(val index: Int): Action
         data class Draft(val value: String): Action
@@ -75,7 +75,9 @@ internal class ReviewCoordinator private constructor(
     fun archive(): Outcome {
         if (uncertain) return Outcome.RELOAD_REQUIRED
         if (!controller.finished) return Outcome.REJECTED
-        val committed = try { store.archive(saved) } catch (_: Exception) { false }
+        val committed = try { store.archive(saved) }
+            catch (_: ReviewCheckpointStore.ArchiveFull) { return Outcome.ARCHIVE_FULL }
+            catch (_: Exception) { false }
         if (!committed) {
             uncertain = true
             return Outcome.RELOAD_REQUIRED
