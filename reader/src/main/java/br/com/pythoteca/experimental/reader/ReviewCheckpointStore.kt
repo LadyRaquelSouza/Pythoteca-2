@@ -378,6 +378,68 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         }
     }
 
+    /** Explicit transfer of archived records into a verified registered segment.
+     * Copy/register/readback first, then remove only identical redundant copies.
+     * An interrupted deletion leaves duplicates, which unified history deduplicates.
+     * Retry with the same segment ID and remaining local UUIDs is safe.
+     */
+    fun transferArchived(sessionIds: Set<String>): String = synchronized(lock) {
+        val ids = sessionIds.toSet()
+        require(ids.isNotEmpty() && ids.size <= 1000)
+        val temp = java.nio.file.Files.createTempFile(legacyFile.parentFile!!.toPath(),
+            "review-transfer-",".tmp").toFile()
+        try {
+            FileOutputStream(temp).use { out ->
+                exportSegment(ids,out)
+                out.fd.sync()
+            }
+            val id = temp.inputStream().use { registerSegment(it) }
+            releaseRedundant(id,ids)
+            id
+        } finally {
+            if (temp.exists()) check(temp.delete())
+        }
+    }
+
+    /** No external receipt suffices: all records must still be locally registered
+     * and the entire unified view must be valid before removing redundant files.
+     */
+    fun releaseRedundant(segmentId: String, sessionIds: Set<String>): Int = synchronized(lock) {
+        val ids = sessionIds.toSet()
+        require(ids.size in 1..1000 && ids.all { UUID.fromString(it).toString() == it })
+        val entries = segments.seal()
+        val registered = segments.registered()
+        require(segmentId in registered)
+        val replacement = entries[registered.indexOf(segmentId)].associateBy { it.sessionId }
+        require(replacement.keys.containsAll(ids))
+        val local = history()
+        val before = ReviewUnifiedHistory.merge(local,entries).entries
+        val active = read()
+        require(active == null || active.sessionId !in ids)
+        val targets = ids.sorted().mapNotNull { id ->
+            val target = AtomicFile(File(archiveDir,id))
+            val saved = readArchive(target)
+            if (saved == null) {
+                // Already transferred is fine; unresolved sidecars are not.
+                require(listOf(target.baseFile,File(target.baseFile.path+".bak"),
+                    File(target.baseFile.path+".new")).none { exists(it) })
+                null
+            } else {
+                require(ReviewHistory.entry(saved) == replacement.getValue(id))
+                target
+            }
+        }
+        // Verify the whole proposed operation before the first deletion.
+        for (target in targets) {
+            target.delete()
+            check(listOf(target.baseFile,File(target.baseFile.path+".bak"),
+                File(target.baseFile.path+".new")).none { exists(it) })
+        }
+        historyCache = emptyMap()
+        check(recommendationHistory() == before)
+        targets.size
+    }
+
     fun archiveUsage(): ArchiveUsage = synchronized(lock) { inventory().usage }
 
     data class Capacity(val usage: ArchiveUsage, val limit: ArchiveBudget, val activeFinished: Boolean,
@@ -399,6 +461,7 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
      * No deletion or import side effects.
      */
     fun exportTo(destination: OutputStream): ReviewHistoryBackup.Receipt = synchronized(lock) {
+        require(segments.registered().isEmpty()) { "Full segmented backup not yet supported" }
         val inventory = inventory()
         require(inventory.usage.sessions <= 1000 && inventory.usage.bytes <= 64L*1024*1024)
         val active = read()
