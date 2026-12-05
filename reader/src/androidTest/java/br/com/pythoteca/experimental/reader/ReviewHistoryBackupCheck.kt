@@ -178,6 +178,28 @@ internal object ReviewHistoryBackupCheck {
             check(moved == transferred)
             check(store.archiveUsage().sessions == 0 && store.loadArchived(saved.sessionId) == null)
             check(store.recommendationHistory() == before)
+            val complete = ByteArrayOutputStream()
+            val setReceipt = store.exportSet(complete)
+            val setBytes = complete.toByteArray()
+            check(setReceipt.segments == listOf(moved) && setReceipt.local.hasActive &&
+                setReceipt.local.archived == 0)
+            check(ReviewBackupSet.verify(ByteArrayInputStream(setBytes),root) == setReceipt)
+            val extracted = java.nio.file.Files.createTempDirectory(root.toPath(),"review-set-test-").toFile()
+            try {
+                check(ReviewBackupSet.extract(ByteArrayInputStream(setBytes),extracted) == setReceipt)
+                check(File(extracted,"$moved.segment").readBytes().contentEquals(segmentBytes))
+                ReviewRestoreStage.prepare(extracted,File(extracted,"local").inputStream().let { input ->
+                    // Small synthetic fixture only; production extraction streams to disk.
+                    input.use { ByteArrayInputStream(it.readBytes()) }
+                }).use { stage -> check(stage.receipt == setReceipt.local) }
+            } finally { extracted.deleteRecursively() }
+            val again = ByteArrayOutputStream()
+            check(store.exportSet(again) == setReceipt && again.toByteArray().contentEquals(setBytes))
+            for (bad in listOf(setBytes.copyOf(setBytes.size-1),setBytes+byteArrayOf(0),
+                setBytes.copyOf().also { it[it.lastIndex]=(it.last().toInt() xor 1).toByte() })) {
+                check(runCatching { ReviewBackupSet.verify(ByteArrayInputStream(bad),root) }.isFailure)
+            }
+            check(store.load() == pending && store.recommendationHistory() == before)
             check(store.releaseRedundant(moved,setOf(saved.sessionId)) == 0)
             check(second.archive() == ReviewCoordinator.Outcome.SAVED)
             check(store.load() == null && store.recommendationHistory().size == 2)
