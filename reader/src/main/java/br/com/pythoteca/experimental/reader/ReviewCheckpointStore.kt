@@ -35,7 +35,7 @@ internal object ReviewCheckpointCodec {
             require(it.draft.length <= 65536 && it.hintsShown in 0..32)
             require(it.priorErrors.size <= ReviewController.MAX_PRIOR_ERRORS)
             require(it.priorErrors.isEmpty() || it.result != ReviewController.Result.SELF_REVIEWED)
-            require(it.priorErrors.all { a -> a.optionId.isNotBlank() && a.optionId.length <= 128 && a.hintsShown in 0..32 })
+            require(it.priorErrors.all { a -> a.optionId.matches(Regex("[A-Za-z0-9_-]{1,128}")) && a.hintsShown in 0..32 })
         }
     }
     private fun DataOutputStream.text(s: String) {
@@ -190,6 +190,9 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
             require(!current.checkpoint.finished || current == next)
             current.checkpoint.responses.zip(next.checkpoint.responses).forEach { (old,new) ->
                 require(new.priorErrors.take(old.priorErrors.size) == old.priorErrors)
+                if (new.priorErrors.size == old.priorErrors.size && old.result == ReviewController.Result.INCORRECT) {
+                    require(new.result == old.result && new.draft == old.draft)
+                }
                 if (new.priorErrors.size != old.priorErrors.size) {
                     require(old.result == ReviewController.Result.INCORRECT && new.result == ReviewController.Result.UNANSWERED &&
                         new.priorErrors == old.priorErrors + ReviewController.FailedAttempt(old.draft,old.hintsShown,old.solutionSeen))
