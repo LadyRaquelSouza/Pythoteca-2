@@ -32,6 +32,7 @@ internal object AssessmentContractCheck {
             check(A.simulated(result).evaluate(request) == result)
             check(A.mayAlternate(result) == (failure in setOf(A.Failure.QUOTA_EXHAUSTED, A.Failure.UNAVAILABLE)))
         }
+        AssessmentUsageCheck.run()
         println("ASSESSMENT_CONTRACT_OK")
     }
 }
