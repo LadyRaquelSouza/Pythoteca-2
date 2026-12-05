@@ -78,6 +78,39 @@ internal object ReviewHistoryBackupCheck {
             val combined = store.unifiedHistory(listOf({ ByteArrayInputStream(external.toByteArray()) }))
             check(combined.entries.size == 2 && combined.duplicates == 0)
             check(store.history().size == 1 && store.load() == pending)
+            val registryName = name + "-registry"
+            val registryRoot = File(root,"$registryName-segments")
+            val registryStore = ReviewCheckpointStore(context,registryName)
+            val worker = ReviewWorker.isolated(registryStore)
+            try {
+                val id = registryStore.registerSegment(ByteArrayInputStream(segmentBytes))
+                check(registryStore.registerSegment(ByteArrayInputStream(segmentBytes)) == id)
+                val reopenedRegistry = ReviewCheckpointStore(context,registryName)
+                check(reopenedRegistry.registeredSegments() == listOf(id))
+                check(reopenedRegistry.recommendationHistory() == listOf(ReviewHistory.entry(saved)))
+                check(runCatching { reopenedRegistry.registerSegment(
+                    ByteArrayInputStream(conflict.toByteArray())) }.isFailure)
+                check(reopenedRegistry.registeredSegments() == listOf(id))
+                fun idle(): ReviewWorker.State {
+                    val deadline = android.os.SystemClock.elapsedRealtime()+20000
+                    while (worker.state.value.busy && android.os.SystemClock.elapsedRealtime()<deadline)
+                        android.os.SystemClock.sleep(10)
+                    return worker.state.value.also { check(!it.busy && !it.error) }
+                }
+                val modules = setOf("aula101")
+                val request = ReviewSession.Request(limit=1)
+                check(worker.startRecommended(idle(),revision,items,modules,modules,request))
+                check(idle().recommendationStatus == ReviewWorker.RecommendationStatus.ROUND_EXHAUSTED)
+                check(registryStore.load() == null)
+                check(File(registryRoot,"$id.segment").delete())
+                check(runCatching { reopenedRegistry.recommendationHistory() }.isFailure)
+                check(worker.startRecommended(idle(),revision,items,modules,modules,request))
+                check(idle().recommendationStatus == ReviewWorker.RecommendationStatus.HISTORY_UNAVAILABLE)
+                check(registryStore.load() == null)
+            } finally {
+                if (!worker.state.value.busy) worker.closeIsolated()
+                registryRoot.deleteRecursively()
+            }
             val (bytes,receipt) = export()
             check(runCatching { ReviewHistoryBackup.segmentHistory(ByteArrayInputStream(bytes)) }.isFailure)
             check(receipt.archived == 1 && receipt.hasActive)
