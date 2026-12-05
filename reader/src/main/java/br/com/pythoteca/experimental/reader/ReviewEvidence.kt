@@ -1,6 +1,6 @@
 package br.com.pythoteca.experimental.reader
 
-/** Descriptive counts only. Never transfer evidence across publication revisions.
+/** Descriptive counts only. Cross-publication reuse requires exact activity digest equality.
  * Assistance can occur after submission; an assisted observation does not imply
  * that assistance preceded the answer. Unknown dates do not establish recency.
  */
@@ -31,9 +31,11 @@ internal object ReviewEvidence {
             profiles[Key(activityId,purpose)] ?: Profile()
     }
 
-    fun consolidate(history: List<ReviewHistory.Entry>, revision: String): Snapshot {
+    fun consolidate(history: List<ReviewHistory.Entry>, revision: String,
+                    currentDigests: Map<String,String>? = null): Snapshot {
         require(revision.matches(Regex("[0-9a-f]{40}")))
         require(history.size <= 1000)
+        require(currentDigests == null || (currentDigests.size <= 20000 && currentDigests.values.all { it.matches(Regex("[0-9a-f]{64}")) }))
         val seen = HashSet<String>()
         val profiles = HashMap<Key, Profile>()
         for (entry in history) {
@@ -41,8 +43,15 @@ internal object ReviewEvidence {
             require(entry.observations.size in 1..50)
             require(entry.observations.map { it.activityId }.toSet().size == entry.observations.size)
             require(entry.finishedAt >= 0)
-            if (entry.publicationRevision != revision) continue
             for (observation in entry.observations) {
+                if (currentDigests == null) {
+                    if (entry.publicationRevision != revision) continue
+                } else {
+                    val digest = currentDigests[observation.activityId] ?: continue
+                    if (observation.activityDigest == null) {
+                        if (entry.publicationRevision != revision) continue
+                    } else if (observation.activityDigest != digest) continue
+                }
                 require(observation.priorErrorCount in 0..ReviewController.MAX_PRIOR_ERRORS)
                 val key = Key(observation.activityId,entry.purpose)
                 val old = profiles[key] ?: Profile()
