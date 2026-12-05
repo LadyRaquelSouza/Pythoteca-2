@@ -73,6 +73,35 @@ internal class ReviewSegmentRegistry(private val root: File) {
     }
     fun registered(): List<String> = java.util.List.copyOf(ids())
 
+    /** Copy exact registered envelopes, not merely derived evidence. */
+    fun copyRegistered(id: String, destination: OutputStream): Long {
+        require(id in ids())
+        read(id)
+        val source = segment(id)
+        val size = source.length()
+        val digest = MessageDigest.getInstance("SHA-256")
+        val copied = source.inputStream().use { raw ->
+            java.security.DigestInputStream(raw,digest).use { input ->
+                val buffer = ByteArray(8192)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    require(n > 0)
+                    total += n
+                    require(total <= maxBytes && total <= size)
+                    destination.write(buffer,0,n)
+                }
+                total
+            }
+        }
+        require(copied == size && hashHex(digest.digest()) == id)
+        return copied
+    }
+
+    private fun hashHex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+
     /** Explicit import of a user-authorized segment. Source stream belongs to caller.
      * Validate candidate and unified view before committing manifest. No deletion
      * of registered data; interrupted unregistered files require later cleanup.
