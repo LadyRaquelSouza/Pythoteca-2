@@ -14,7 +14,8 @@ internal object ReviewHistory {
         val sessionId: String, val publicationRevision: String,
         val contentDigest: String, val purpose: ReviewSession.Purpose,
         val createdAt: Long, val finishedAt: Long,
-        val observations: List<Observation>
+        val observations: List<Observation>,
+        val recordDigest: String? = null
     ) {
         val summary: ReviewController.Summary get() = ReviewController.Summary(
             observations.size,
@@ -33,6 +34,7 @@ internal object ReviewHistory {
             java.util.List.copyOf(saved.activityIds.zip(saved.checkpoint.responses).mapIndexed { index, (id,response) ->
                 Observation(id,response.result,response.hintsShown,response.solutionSeen,response.priorErrors.size,
                     saved.checkpoint.activityDigests.getOrNull(index))
-            }))
+            }), java.security.MessageDigest.getInstance("SHA-256")
+                .digest(ReviewCheckpointCodec.encode(saved)).joinToString("") { "%02x".format(it.toInt() and 255) })
     }
 }
