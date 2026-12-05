@@ -329,12 +329,12 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
     }
 
     /** Metadata-only inventory; counts physical files including recovery sidecars. */
-    private fun inventory(): Inventory {
-        if (!archiveDir.exists()) return Inventory(emptySet(), ArchiveUsage(0,0))
-        check(java.nio.file.Files.isDirectory(archiveDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+    private fun inventory(directory: File = archiveDir): Inventory {
+        if (!directory.exists()) return Inventory(emptySet(), ArchiveUsage(0,0))
+        check(java.nio.file.Files.isDirectory(directory.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
         val ids = sortedSetOf<String>()
         var totalBytes = 0L
-        java.nio.file.Files.newDirectoryStream(archiveDir.toPath()).use { entries ->
+        java.nio.file.Files.newDirectoryStream(directory.toPath()).use { entries ->
             var count = 0
             for (entry in entries) {
                 require(++count <= 2048) { "Archive scan limit" }
@@ -348,6 +348,30 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
             }
         }
         return Inventory(ids, ArchiveUsage(ids.size,totalBytes))
+    }
+
+    /** Export a bounded standalone segment without changing the live store.
+     * Explicit UUID selection, no active record, no pruning. A receipt is not
+     * permission to delete the source. Segments remain compatible with PYTHRBK1.
+     */
+    fun exportSegment(sessionIds: Set<String>, destination: OutputStream): ReviewHistoryBackup.Receipt = synchronized(lock) {
+        require(sessionIds.size in 1..1000)
+        require(sessionIds.all { UUID.fromString(it).toString() == it })
+        val ids = sessionIds.sorted()
+        val available = inventory()
+        require(available.ids.containsAll(ids))
+        val active = read()
+        require(active == null || active.sessionId !in sessionIds) { "Active archive transition" }
+        // Validate the selection and its encoded size before writing any output.
+        var bytes = 0L
+        for (id in ids) {
+            val saved = requireNotNull(readArchive(AtomicFile(File(archiveDir,id))))
+            bytes = Math.addExact(bytes,ReviewCheckpointCodec.encode(saved).size.toLong())
+            require(bytes <= 64L*1024*1024)
+        }
+        ReviewHistoryBackup.write(destination,ids.size,null) { index ->
+            requireNotNull(readArchive(AtomicFile(File(archiveDir,ids[index]))))
+        }
     }
 
     fun archiveUsage(): ArchiveUsage = synchronized(lock) { inventory().usage }
