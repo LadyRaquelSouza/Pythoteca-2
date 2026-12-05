@@ -173,7 +173,7 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
     private val restoredRoot: File
     private val segmentRoot: File
     private val segments: ReviewSegmentRegistry get() = ReviewSegmentRegistry(
-        if (restored() && exists(File(restoredRoot,"segments"))) File(restoredRoot,"segments") else segmentRoot)
+        if (restored() && (exists(File(restoredRoot,"set-layout")) || exists(File(restoredRoot,"segments")))) File(restoredRoot,"segments") else segmentRoot)
     private val file: AtomicFile get() = AtomicFile(if (restored()) File(restoredRoot,"active") else legacyFile)
     private val archiveDir: File get() = if (restored()) File(restoredRoot,"archive") else legacyArchive
     private data class CachedEntry(val digest: String, val entry: ReviewHistory.Entry)
@@ -201,6 +201,12 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         if (!exists(restoredRoot)) return false
         check(java.nio.file.Files.isDirectory(restoredRoot.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
         check(legacyEmpty()) { "Conflicting review roots" }
+        val layout = File(restoredRoot,"set-layout")
+        if (exists(layout)) {
+            check(java.nio.file.Files.isRegularFile(layout.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            check(layout.length() == 8L && layout.readText(Charsets.US_ASCII) == "PYTHSET1")
+            check(java.nio.file.Files.isDirectory(File(restoredRoot,"segments").toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "Restored segment namespace missing" }
+        }
         if (exists(File(restoredRoot,"segments"))) {
             check(!exists(segmentRoot) || (java.nio.file.Files.isDirectory(segmentRoot.toPath(),
                 java.nio.file.LinkOption.NOFOLLOW_LINKS) && segmentRoot.listFiles()?.isEmpty() == true)) { "Conflicting segment roots" }
@@ -293,6 +299,9 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
             // Always create the segment namespace, even for an empty set.
             val segmentDirectory = File(transaction,"segments")
             check(segmentDirectory.isDirectory || segmentDirectory.mkdir())
+            FileOutputStream(File(transaction,"set-layout")).use { out ->
+                out.write("PYTHSET1".toByteArray(Charsets.US_ASCII)); out.fd.sync()
+            }
             val unified = ReviewUnifiedHistory.merge(local,registry.history()).entries
             active?.let { saved ->
                 val duplicate = unified.singleOrNull { it.sessionId == saved.sessionId }
@@ -577,6 +586,19 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
     }
 
     fun registeredSegments(): List<String> = synchronized(lock) { segments.registered() }
+
+    data class StorageStatus(val local: ArchiveUsage, val registeredSegments: Int,
+        val uniqueSessions: Int, val sessionLimit: Int, val segmentLimit: Int,
+        val segmentBytes: Long, val canAddSession: Boolean)
+
+    /** Verified global occupancy, not a guarantee of physical free space. */
+    fun storageStatus(): StorageStatus = synchronized(lock) {
+        val unified = recommendationHistory()
+        val registered = segments.registered()
+        StorageStatus(inventory().usage,registered.size,unified.size,
+            ReviewUnifiedHistory.MAX_SESSIONS,ReviewUnifiedHistory.MAX_SEGMENTS,
+            segments.registeredBytes(),unified.size < ReviewUnifiedHistory.MAX_SESSIONS)
+    }
 
     fun recommendationHistory(): List<ReviewHistory.Entry> = synchronized(lock) {
         ReviewUnifiedHistory.merge(history(),segments.history()).entries
