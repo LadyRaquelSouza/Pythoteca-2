@@ -84,11 +84,12 @@ internal object ReviewArchiveCheck {
             check(firstEntry.observations.single().activityId == item.id())
             check(history.single { it.sessionId == secondId }.summary.unanswered == 1)
             // Reconstruct the exact v1 envelope from v2 with the timestamp fields removed.
-            val v2 = ReviewCheckpointCodec.encode(completed)
+            val legacyRecord = completed.copy(checkpoint=completed.checkpoint.copy(activityDigests=emptyList()))
+            val v2 = ReviewCheckpointCodec.encode(legacyRecord)
             val oldPayload = v2.copyOfRange(0,12) + v2.copyOfRange(28,v2.size-32)
             oldPayload[11] = 1
             val legacy = oldPayload + java.security.MessageDigest.getInstance("SHA-256").digest(oldPayload)
-            check(ReviewCheckpointCodec.decode(legacy) == completed.copy(createdAt=0,finishedAt=0))
+            check(ReviewCheckpointCodec.decode(legacy) == legacyRecord.copy(createdAt=0,finishedAt=0))
             check(runCatching { ReviewCheckpointCodec.encode(completed.copy(finishedAt=completed.createdAt-1)) }.isFailure || completed.createdAt == 1L)
             target.writeBytes(byteArrayOf(1,2,3))
             check(runCatching { store.history() }.isFailure)
