@@ -34,7 +34,7 @@ internal object ReviewEvidence {
     fun consolidate(history: List<ReviewHistory.Entry>, revision: String,
                     currentDigests: Map<String,String>? = null): Snapshot {
         require(revision.matches(Regex("[0-9a-f]{40}")))
-        require(history.size <= 1000)
+        require(history.size <= ReviewUnifiedHistory.MAX_SESSIONS)
         require(currentDigests == null || (currentDigests.size <= 20000 && currentDigests.values.all { it.matches(Regex("[0-9a-f]{64}")) }))
         val seen = HashSet<String>()
         val profiles = HashMap<Key, Profile>()
