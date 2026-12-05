@@ -46,6 +46,26 @@ internal class ReviewRestoreStage private constructor(
         return checked
     }
 
+    /** Copy verified records into a fresh private transaction directory.
+     * The caller owns the destination and must verify it before publication.
+     */
+    @Synchronized fun copyTo(destination: File) {
+        verify()
+        require(destination.isDirectory && destination.listFiles()?.isEmpty() == true)
+        for (source in records()) {
+            val target = File(destination,source.name)
+            check(target.createNewFile())
+            FileOutputStream(target).use { out ->
+                source.inputStream().use { input ->
+                    val bytes = ReviewCheckpointCodec.readBounded(input)
+                    out.write(bytes)
+                }
+                out.fd.sync()
+            }
+        }
+        ReviewRestoreStage(destination,receipt).verify()
+    }
+
     @Synchronized override fun close() {
         if (closed) return
         check(directory.deleteRecursively()) { "Cannot remove temporary restore stage" }
