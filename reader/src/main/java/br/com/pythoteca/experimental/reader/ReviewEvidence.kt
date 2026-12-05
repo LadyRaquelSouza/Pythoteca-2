@@ -24,6 +24,7 @@ internal object ReviewEvidence {
         val incorrect: Int get() = independentIncorrect + assistedIncorrect
         val answered: Int get() = correct + incorrect + selfReviewed
         val confirmedAttempts: Int get() = answered + priorErrors
+        val historicalErrors: Int get() = incorrect + priorErrors
     }
     data class Snapshot(val publicationRevision: String, val profiles: Map<Key, Profile>) {
         fun profile(activityId: String, purpose: ReviewSession.Purpose): Profile =
@@ -42,6 +43,7 @@ internal object ReviewEvidence {
             require(entry.finishedAt >= 0)
             if (entry.publicationRevision != revision) continue
             for (observation in entry.observations) {
+                require(observation.priorErrorCount in 0..ReviewController.MAX_PRIOR_ERRORS)
                 val key = Key(observation.activityId,entry.purpose)
                 val old = profiles[key] ?: Profile()
                 val result = observation.result
@@ -56,7 +58,7 @@ internal object ReviewEvidence {
                     selfReviewed = old.selfReviewed + if (result == ReviewController.Result.SELF_REVIEWED) 1 else 0,
                     assisted = old.assisted + if (assisted) 1 else 0,
                     lastPresentedAt = maxOf(old.lastPresentedAt,entry.finishedAt),
-                    lastAnsweredAt = if (result == ReviewController.Result.UNANSWERED) old.lastAnsweredAt
+                    lastAnsweredAt = if (result == ReviewController.Result.UNANSWERED && observation.priorErrorCount == 0) old.lastAnsweredAt
                         else maxOf(old.lastAnsweredAt,entry.finishedAt),
                     priorErrors = old.priorErrors + observation.priorErrorCount,
                     unknownDateCount = old.unknownDateCount + if (entry.finishedAt == 0L) 1 else 0
