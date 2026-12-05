@@ -21,7 +21,9 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         val workerId: String = "",
         val recommendationStatus: RecommendationStatus? = null,
         val recommendations: List<ReviewSession.Recommendation> = emptyList(),
-        val selection: ReviewSession.ContinuingSelection? = null
+        val selection: ReviewSession.ContinuingSelection? = null,
+        val capacity: ReviewCheckpointStore.Capacity? = null,
+        val capacityUnavailable: Boolean = false
     )
     enum class RecommendationStatus { STARTED, NO_ELIGIBLE, ROUND_EXHAUSTED, SHORT_ROUND, HISTORY_UNAVAILABLE, SLOT_OCCUPIED }
     private val executor = Executors.newSingleThreadExecutor()
@@ -120,6 +122,12 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
                 }
             }
         }
+    }
+
+    /** Metadata query on the same serialized worker; preserves active coordinator. */
+    fun inspectCapacity(expected: State): Boolean = enqueue(expected) {
+        val capacity = try { store.capacity() } catch (_: Exception) { null }
+        expected.copy(busy=false,capacity=capacity,capacityUnavailable=capacity == null)
     }
 
     fun resume(revision: String, items: List<ReviewBank.Activity>): Boolean {
