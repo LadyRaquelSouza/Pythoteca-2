@@ -172,7 +172,8 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
     private val legacyArchive: File
     private val restoredRoot: File
     private val segmentRoot: File
-    private val segments: ReviewSegmentRegistry
+    private val segments: ReviewSegmentRegistry get() = ReviewSegmentRegistry(
+        if (restored() && exists(File(restoredRoot,"segments"))) File(restoredRoot,"segments") else segmentRoot)
     private val file: AtomicFile get() = AtomicFile(if (restored()) File(restoredRoot,"active") else legacyFile)
     private val archiveDir: File get() = if (restored()) File(restoredRoot,"archive") else legacyArchive
     private data class CachedEntry(val digest: String, val entry: ReviewHistory.Entry)
@@ -187,7 +188,6 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         legacyArchive = File(root,"$name-archive")
         restoredRoot = File(root,"$name-restored")
         segmentRoot = File(root,"$name-segments")
-        segments = ReviewSegmentRegistry(segmentRoot)
     }
 
     private fun exists(path: File): Boolean = java.nio.file.Files.exists(path.toPath(),
@@ -201,6 +201,10 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         if (!exists(restoredRoot)) return false
         check(java.nio.file.Files.isDirectory(restoredRoot.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
         check(legacyEmpty()) { "Conflicting review roots" }
+        if (exists(File(restoredRoot,"segments"))) {
+            check(!exists(segmentRoot) || (java.nio.file.Files.isDirectory(segmentRoot.toPath(),
+                java.nio.file.LinkOption.NOFOLLOW_LINKS) && segmentRoot.listFiles()?.isEmpty() == true)) { "Conflicting segment roots" }
+        }
         check(java.nio.file.Files.isDirectory(File(restoredRoot,"archive").toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
         return true
     }
@@ -251,6 +255,74 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
             if (transaction.exists()) check(transaction.deleteRecursively()) { "Cannot clean restore transaction" }
         }
     }
+    /** Restore a complete set in a physically empty destination. All parts are
+     * staged and verified before a single same-filesystem publication.
+     */
+    fun restoreSet(source: InputStream): Boolean = synchronized(lock) {
+        if (restored() || !legacyEmpty() || exists(segmentRoot)) return@synchronized false
+        val parent = restoredRoot.parentFile!!
+        val scratch = java.nio.file.Files.createTempDirectory(parent.toPath(),"review-set-restore-").toFile()
+        try {
+            val parts = File(scratch,"parts").also { check(it.mkdir()) }
+            val receipt = ReviewBackupSet.extract(source,parts)
+            require(receipt.local.archived <= budget.sessions)
+            val transaction = File(scratch,"tree").also { check(it.mkdir()) }
+            val archive = File(transaction,"archive").also { check(it.mkdir()) }
+            val local = ArrayList<ReviewHistory.Entry>()
+            var active: ReviewCheckpointCodec.Saved? = null
+            var archivedBytes = 0L
+            val localReceipt = File(parts,"local").inputStream().use { input ->
+                ReviewHistoryBackup.parse(input) { saved,isActive ->
+                    val bytes = ReviewCheckpointCodec.encode(saved)
+                    if (isActive) active = saved else {
+                        archivedBytes = Math.addExact(archivedBytes,bytes.size.toLong())
+                        require(archivedBytes <= budget.bytes)
+                        local.add(ReviewHistory.entry(saved))
+                    }
+                    val target = if (isActive) File(transaction,"active") else File(archive,saved.sessionId)
+                    check(target.createNewFile())
+                    FileOutputStream(target).use { out -> out.write(bytes); out.fd.sync() }
+                }
+            }
+            require(localReceipt == receipt.local)
+            val registry = ReviewSegmentRegistry(File(transaction,"segments"))
+            for (id in receipt.segments) {
+                val imported = File(parts,"$id.segment").inputStream().use { registry.register(it,local) }
+                require(imported == id)
+            }
+            // Always create the segment namespace, even for an empty set.
+            val segmentDirectory = File(transaction,"segments")
+            check(segmentDirectory.isDirectory || segmentDirectory.mkdir())
+            val unified = ReviewUnifiedHistory.merge(local,registry.history()).entries
+            active?.let { saved ->
+                val duplicate = unified.singleOrNull { it.sessionId == saved.sessionId }
+                require(duplicate == null || (saved.checkpoint.finished && duplicate == ReviewHistory.entry(saved)))
+            }
+            val sink = object : OutputStream() {
+                override fun write(b: Int) {}
+                override fun write(b: ByteArray, off: Int, len: Int) {}
+            }
+            val archived = requireNotNull(archive.listFiles()).sortedBy { it.name }
+            val restoredActive = File(transaction,"active").takeIf { it.exists() }?.inputStream()?.use {
+                ReviewCheckpointCodec.decode(ReviewCheckpointCodec.readBounded(it))
+            }
+            val checked = ReviewBackupSet.write(sink,scratch,registry.registered(),{ out ->
+                ReviewHistoryBackup.write(out,archived.size,restoredActive) { index ->
+                    requireNotNull(readArchive(AtomicFile(archived[index])))
+                }
+            },{ id,out -> registry.copyRegistered(id,out) })
+            require(checked == receipt)
+            check(!exists(restoredRoot) && legacyEmpty() && !exists(segmentRoot))
+            java.nio.file.Files.move(transaction.toPath(),restoredRoot.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            historyCache = emptyMap()
+            check(restored())
+            true
+        } finally {
+            check(scratch.deleteRecursively()) { "Cannot clean backup-set restore scratch" }
+        }
+    }
+
     fun load(): ReviewCheckpointCodec.Saved? = synchronized(lock) { read() }
     private fun read(): ReviewCheckpointCodec.Saved? {
         if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
