@@ -254,15 +254,30 @@ object ReaderInteractionCheck {
                     }
                 }
                 node("Atividade 1 de 2")
-                click("Mostrar próxima pista")
-                node("Pista 1: Pista sintética")
+                fun protectedContentAbsent() {
+                    instrumentation.waitForIdleSync()
+                    fun inspect(n: AccessibilityNodeInfo?, depth: Int) {
+                        if (n == null || depth > 40) return
+                        val labels = listOf(n.text?.toString(),n.contentDescription?.toString())
+                        check(labels.none { it in setOf("Consultar referência","Referência sintética",
+                            "Referência discursiva","Feedback sintético","Feedback discursivo","Mostrar próxima pista",
+                            "Registrar autoavaliação") }) { "Protected review content exposed: $labels" }
+                        for (i in 0 until n.childCount) inspect(n.getChild(i),depth+1)
+                    }
+                    inspect(instrumentation.uiAutomation.rootInActiveWindow,0)
+                }
+                protectedContentAbsent()
                 click("○ Certa")
                 click("Conferir resposta")
                 node("Resposta correta")
+                click("Mostrar próxima pista")
+                node("Pista 1: Pista sintética")
+                click("Consultar referência")
+                node("Referência sintética")
                 click("Próxima")
                 node("Atividade 2 de 2")
-                click("Consultar referência")
-                node("Referência discursiva")
+                node("Resposta em rascunho. Avaliação discursiva ainda indisponível.")
+                protectedContentAbsent()
                 click("Anterior")
                 node("● Certa")
                 node("Resposta correta")
@@ -274,7 +289,7 @@ object ReaderInteractionCheck {
                 node("Resumo da sessão")
                 node("Acertos objetivos: 1")
                 node("Não respondidas: 1")
-                node("Com assistência: 2")
+                node("Com assistência: 1")
                 click("Encerrar resumo")
                 instrumentation.runOnMainSync { check(closed && review.finished) }
                 android.util.Log.i("PythotecaProbe", "REVIEW_RESOLUTION_UI_OK")

@@ -43,7 +43,7 @@ internal class ReviewController(
         }
     }
     fun question(): Question = items[position].let {
-        Question(it.id(),it.title(),it.prompt(),it.format(),it.options().toList(),it.hints().size)
+        Question(it.id(),it.title(),it.prompt(),it.format(),it.options().toList(),if (canConsult()) it.hints().size else 0)
     }
     fun response(): Response = responses[position]
     fun move(index: Int): Boolean {
@@ -61,18 +61,20 @@ internal class ReviewController(
     }
     fun nextHint(): String? {
         val old = response()
-        if (finished || old.hintsShown >= items[position].hints().size) return null
+        if (finished || !canConsult() || old.hintsShown >= items[position].hints().size) return null
         responses[position] = old.copy(hintsShown = old.hintsShown + 1)
         return items[position].hints()[old.hintsShown]
     }
-    fun revealedHints(): List<String> = items[position].hints().take(response().hintsShown)
-    /** Explicit reveal: record assistance even if the answer has already been confirmed. */
+    // Editorial v1 has no verified non-revealing hint classification.
+    fun canConsult(): Boolean = response().result == Result.CORRECT
+    fun revealedHints(): List<String> = if (canConsult()) items[position].hints().take(response().hintsShown) else emptyList()
+    /** Presentation policy: only a confirmed objective correct answer unlocks reference. */
     fun revealSolution(): String? {
-        if (finished) return null
+        if (finished || !canConsult()) return null
         responses[position] = response().copy(solutionSeen = true)
         return items[position].solution()
     }
-    fun revealedSolution(): String? = if (response().solutionSeen) items[position].solution() else null
+    fun revealedSolution(): String? = if (canConsult() && response().solutionSeen) items[position].solution() else null
     fun submit(): Boolean {
         val old = response()
         if (finished || old.result != Result.UNANSWERED || old.draft.isBlank()) return false
@@ -81,15 +83,9 @@ internal class ReviewController(
         responses[position] = old.copy(result = if (old.draft == item.answer()) Result.CORRECT else Result.INCORRECT)
         return true
     }
-    /** A text answer is self-reviewed, never automatically marked correct. */
-    fun selfReview(): Boolean {
-        val old = response()
-        if (finished || items[position].format() != "text" || old.result != Result.UNANSWERED ||
-            old.draft.isBlank() || !old.solutionSeen) return false
-        responses[position] = old.copy(result = Result.SELF_REVIEWED)
-        return true
-    }
-    fun feedback(): String? = if (response().result == Result.UNANSWERED) null else items[position].explanation()
+    /** Legacy SELF_REVIEWED remains decodable; new unverified judgments are disabled. */
+    fun selfReview(): Boolean = false
+    fun feedback(): String? = if (canConsult()) items[position].explanation() else null
     fun summary(): Summary = Summary(size,
         responses.count { it.result == Result.UNANSWERED },
         responses.count { it.result == Result.CORRECT },
