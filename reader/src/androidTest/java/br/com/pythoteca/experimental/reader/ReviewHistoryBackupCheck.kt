@@ -55,6 +55,29 @@ internal object ReviewHistoryBackupCheck {
             try {
                 ReviewRestoreStage.prepare(stagingRoot,ByteArrayInputStream(bytes)).use { stage ->
                     check(stage.receipt == receipt && stage.verify() == receipt)
+                    check(!store.restore(stage))
+                    val restoredName = name + "-copy"
+                    val restored = ReviewCheckpointStore(context,restoredName)
+                    val reopened = ReviewCheckpointStore(context,restoredName)
+                    val restoredRoot = File(root,"$restoredName-restored")
+                    try {
+                        val limited = ReviewCheckpointStore(context,restoredName,
+                            ReviewCheckpointStore.ArchiveBudget(bytes=1))
+                        check(runCatching { limited.restore(stage) }.isFailure)
+                        check(!restoredRoot.exists() && reopened.load() == null)
+                        check(restored.restore(stage))
+                        check(reopened.load() == pending && reopened.loadArchived(saved.sessionId) == saved)
+                        val recovered = ByteArrayOutputStream()
+                        check(reopened.exportTo(recovered) == receipt)
+                        check(recovered.toByteArray().contentEquals(bytes))
+                        check(!reopened.restore(stage))
+                        val coordinator = requireNotNull(ReviewCoordinator.resume(reopened,revision,items))
+                        check(coordinator.archive() == ReviewCoordinator.Outcome.SAVED)
+                        check(restored.load() == null && restored.history().size == 2)
+                        val next = ReviewCoordinator.start(restored,revision,items,purpose)
+                        check(next.view().response.result == ReviewController.Result.UNANSWERED)
+                        check(reopened.load()?.sessionId == next.view().sessionId)
+                    } finally { restoredRoot.deleteRecursively() }
                     check(store.load() == pending && store.loadArchived(saved.sessionId) == saved)
                     val staged = stagingRoot.listFiles()!!.single()
                     File(staged,"active").writeBytes(byteArrayOf(1,2,3))
