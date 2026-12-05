@@ -113,40 +113,49 @@ internal class ReviewController(
     /** Versioned checkpoint; content identity covers every field, in order. */
     data class Checkpoint(
         val version: Int, val contentDigest: String, val purpose: ReviewSession.Purpose,
-        val position: Int, val finished: Boolean, val responses: List<Response>
+        val position: Int, val finished: Boolean, val responses: List<Response>,
+        val activityDigests: List<String> = emptyList()
     )
-    private fun contentDigest(): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        val stream = java.io.DataOutputStream(java.security.DigestOutputStream(object : java.io.OutputStream() { override fun write(b: Int) {} ; override fun write(b: ByteArray, off: Int, len: Int) {} }, digest))
-        fun field(value: String) {
-            val bytes = value.toByteArray(Charsets.UTF_8)
-            stream.writeInt(bytes.size)
-            stream.write(bytes)
-        }
-        fun fields(values: List<String>) { stream.writeInt(values.size); values.forEach { field(it) } }
-        stream.writeInt(1)
-        stream.writeInt(items.size)
-        items.forEach {
-            field(it.id()); field(it.title()); fields(it.modules()); fields(it.disciplines())
-            field(it.primaryDiscipline()); fields(it.objectives()); field(it.family())
-            stream.writeInt(it.difficulty()); field(it.format()); field(it.prompt())
-            fields(it.hints()); field(it.solution()); field(it.explanation())
-            stream.writeInt(it.estimatedMinutes()); stream.writeInt(it.options().size)
-            it.options().forEach { option -> field(option.id()); field(option.text()) }
-            stream.writeBoolean(it.answer() != null)
-            it.answer()?.let { answer -> field(answer) }
-        }
-        stream.flush()
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-    }
-    fun checkpoint(): Checkpoint = Checkpoint(1, contentDigest(), purpose, position, finished, responses.toList())
+    private fun contentDigest(): String = digestActivities(items)
+    private val activityDigests by lazy { java.util.List.copyOf(items.map { activityDigest(it) }) }
+    fun checkpoint(): Checkpoint = Checkpoint(1, contentDigest(), purpose, position, finished, responses.toList(), activityDigests)
     companion object {
         const val MAX_PRIOR_ERRORS = 31
+        /** Exact field identity under canonical runtime v1 encoding; not semantic equivalence. */
+        fun activityDigest(item: ReviewBank.Activity): String = digestActivities(listOf(item))
+        private fun digestActivities(items: List<ReviewBank.Activity>): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val stream = java.io.DataOutputStream(java.security.DigestOutputStream(object : java.io.OutputStream() {
+                override fun write(b: Int) {}
+                override fun write(b: ByteArray, off: Int, len: Int) {}
+            }, digest))
+            fun field(value: String) {
+                val bytes = value.toByteArray(Charsets.UTF_8)
+                stream.writeInt(bytes.size)
+                stream.write(bytes)
+            }
+            fun fields(values: List<String>) { stream.writeInt(values.size); values.forEach { field(it) } }
+            stream.writeInt(1)
+            stream.writeInt(items.size)
+            items.forEach {
+                field(it.id()); field(it.title()); fields(it.modules()); fields(it.disciplines())
+                field(it.primaryDiscipline()); fields(it.objectives()); field(it.family())
+                stream.writeInt(it.difficulty()); field(it.format()); field(it.prompt())
+                fields(it.hints()); field(it.solution()); field(it.explanation())
+                stream.writeInt(it.estimatedMinutes()); stream.writeInt(it.options().size)
+                it.options().forEach { option -> field(option.id()); field(option.text()) }
+                stream.writeBoolean(it.answer() != null)
+                it.answer()?.let { answer -> field(answer) }
+            }
+            stream.flush()
+            return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        }
         /** Caller supplies the original verified content. Never restore against changed questions. */
         fun restore(selected: List<ReviewBank.Activity>, saved: Checkpoint): ReviewController {
             val result = ReviewController(selected, saved.purpose)
             require(saved.version == 1 && saved.contentDigest == result.contentDigest())
             require(saved.position in result.items.indices && saved.responses.size == result.size)
+            require(saved.activityDigests.isEmpty() || saved.activityDigests == result.activityDigests)
             val copy = saved.responses.toList()
             copy.forEachIndexed { index, response ->
                 val item = result.items[index]

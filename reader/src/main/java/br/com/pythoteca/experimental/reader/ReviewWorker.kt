@@ -96,7 +96,8 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
                             })
                     }
                     val ranked = ReviewSession.recommend(candidates, available, known, options,
-                        revision, ReviewEvidence.consolidate(history, revision))
+                        revision, ReviewEvidence.consolidate(history, revision,
+                            copy.associate { it.id() to ReviewController.activityDigest(it) }))
                     if (ranked.isEmpty()) {
                         State(recommendationStatus = RecommendationStatus.NO_ELIGIBLE)
                     } else {

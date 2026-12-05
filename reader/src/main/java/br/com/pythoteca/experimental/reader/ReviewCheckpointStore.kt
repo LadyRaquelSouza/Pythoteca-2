@@ -31,6 +31,8 @@ internal object ReviewCheckpointCodec {
         require(s.activityIds.size in 1..50 && s.activityIds.toSet().size == s.activityIds.size)
         require(s.activityIds.all { it.matches(Regex("rev-[0-9]{4,12}")) })
         require(c.responses.size == s.activityIds.size && c.position in s.activityIds.indices)
+        require(c.activityDigests.isEmpty() || (c.activityDigests.size == s.activityIds.size &&
+            c.activityDigests.all { it.matches(Regex("[0-9a-f]{64}")) }))
         c.responses.forEach {
             require(it.draft.length <= 65536 && it.hintsShown in 0..32)
             require(it.priorErrors.size <= ReviewController.MAX_PRIOR_ERRORS)
@@ -66,7 +68,7 @@ internal object ReviewCheckpointCodec {
         val c = saved.checkpoint
         DataOutputStream(buffer).use { out ->
             out.write(magic)
-            val version = if (c.responses.any { it.priorErrors.isNotEmpty() }) 3 else 2
+            val version = if (c.activityDigests.isNotEmpty()) 4 else if (c.responses.any { it.priorErrors.isNotEmpty() }) 3 else 2
             out.writeInt(version)
             out.writeLong(saved.createdAt)
             out.writeLong(saved.finishedAt)
@@ -80,11 +82,12 @@ internal object ReviewCheckpointCodec {
             saved.activityIds.forEachIndexed { i, id ->
                 val response = c.responses[i]
                 out.text(id)
+                if (version == 4) out.text(c.activityDigests[i])
                 out.text(response.draft)
                 out.text(response.result.name)
                 out.writeInt(response.hintsShown)
                 out.writeBoolean(response.solutionSeen)
-                if (version == 3) {
+                if (version >= 3) {
                     out.writeInt(response.priorErrors.size)
                     response.priorErrors.forEach { attempt ->
                         out.text(attempt.optionId)
@@ -108,7 +111,7 @@ internal object ReviewCheckpointCodec {
             input.readFully(header)
             require(header.contentEquals(magic))
             val version = input.readInt()
-            require(version in 1..3)
+            require(version in 1..4)
             val createdAt = if (version >= 2) input.readLong() else 0L
             val finishedAt = if (version >= 2) input.readLong() else 0L
             val id = input.text(36)
@@ -121,11 +124,13 @@ internal object ReviewCheckpointCodec {
             require(count in 1..50)
             val ids = ArrayList<String>(count)
             val responses = ArrayList<ReviewController.Response>(count)
+            val activityDigests = ArrayList<String>(count)
             repeat(count) {
                 ids.add(input.text(16))
+                if (version == 4) activityDigests.add(input.text(64))
                 val response = ReviewController.Response(input.text(262144),
                     ReviewController.Result.valueOf(input.text(32)), input.readInt(), input.flag())
-                val attempts = if (version == 3) {
+                val attempts = if (version >= 3) {
                     val n = input.readInt()
                     require(n in 0..ReviewController.MAX_PRIOR_ERRORS)
                     java.util.List.copyOf(List(n) {
@@ -136,7 +141,7 @@ internal object ReviewCheckpointCodec {
             }
             require(input.available() == 0)
             Saved(id, revision, ids.toList(), ReviewController.Checkpoint(
-                1, digest, purpose, position, finished, responses.toList()), createdAt, finishedAt).also { validate(it) }
+                1, digest, purpose, position, finished, responses.toList(), activityDigests.toList()), createdAt, finishedAt).also { validate(it) }
         }
     }
     fun readBounded(input: InputStream): ByteArray {
@@ -188,6 +193,7 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
                 current.activityIds == next.activityIds && current.checkpoint.contentDigest == next.checkpoint.contentDigest &&
                 current.checkpoint.purpose == next.checkpoint.purpose && current.createdAt == next.createdAt)
             require(!current.checkpoint.finished || current == next)
+            require(current.checkpoint.activityDigests.isEmpty() || current.checkpoint.activityDigests == next.checkpoint.activityDigests)
             current.checkpoint.responses.zip(next.checkpoint.responses).forEach { (old,new) ->
                 require(new.priorErrors.take(old.priorErrors.size) == old.priorErrors)
                 if (new.priorErrors.size == old.priorErrors.size && old.result == ReviewController.Result.INCORRECT) {

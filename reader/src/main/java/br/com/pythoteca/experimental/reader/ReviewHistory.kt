@@ -5,7 +5,8 @@ internal object ReviewHistory {
     data class Observation(
         val activityId: String, val result: ReviewController.Result,
         val hintsShown: Int, val solutionSeen: Boolean,
-        val priorErrorCount: Int = 0
+        val priorErrorCount: Int = 0,
+        val activityDigest: String? = null
     ) {
         val assisted: Boolean get() = hintsShown > 0 || solutionSeen
     }
@@ -29,8 +30,9 @@ internal object ReviewHistory {
         require(saved.activityIds.size == saved.checkpoint.responses.size)
         return Entry(saved.sessionId,saved.publicationRevision,saved.checkpoint.contentDigest,
             saved.checkpoint.purpose,saved.createdAt,saved.finishedAt,
-            java.util.List.copyOf(saved.activityIds.zip(saved.checkpoint.responses).map { (id,response) ->
-                Observation(id,response.result,response.hintsShown,response.solutionSeen,response.priorErrors.size)
+            java.util.List.copyOf(saved.activityIds.zip(saved.checkpoint.responses).mapIndexed { index, (id,response) ->
+                Observation(id,response.result,response.hintsShown,response.solutionSeen,response.priorErrors.size,
+                    saved.checkpoint.activityDigests.getOrNull(index))
             }))
     }
 }
