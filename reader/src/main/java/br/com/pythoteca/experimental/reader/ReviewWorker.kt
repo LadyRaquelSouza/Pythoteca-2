@@ -20,9 +20,10 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         val generation: Long = 0,
         val workerId: String = "",
         val recommendationStatus: RecommendationStatus? = null,
-        val recommendations: List<ReviewSession.Recommendation> = emptyList()
+        val recommendations: List<ReviewSession.Recommendation> = emptyList(),
+        val selection: ReviewSession.ContinuingSelection? = null
     )
-    enum class RecommendationStatus { STARTED, NO_ELIGIBLE, HISTORY_UNAVAILABLE, SLOT_OCCUPIED }
+    enum class RecommendationStatus { STARTED, NO_ELIGIBLE, ROUND_EXHAUSTED, SHORT_ROUND, HISTORY_UNAVAILABLE, SLOT_OCCUPIED }
     private val executor = Executors.newSingleThreadExecutor()
     private val workerId = java.util.UUID.randomUUID().toString()
     private val mutableState = MutableStateFlow(State(workerId = workerId))
@@ -70,7 +71,10 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
      */
     fun startRecommended(expected: State, revision: String, bank: List<ReviewBank.Activity>,
                          availableModules: Set<String>, knownModules: Set<String>,
-                         request: ReviewSession.Request): Boolean {
+                         request: ReviewSession.Request,
+                         round: ReviewSession.Round = ReviewSession.Round.FRESH,
+                         acceptShort: Boolean = false,
+                         seed: Long = java.util.concurrent.ThreadLocalRandom.current().nextLong()): Boolean {
         require(revision.matches(Regex("[0-9a-f]{40}")))
         require(bank.size <= 20000)
         require(request.purpose == ReviewSession.Purpose.RECOVERY)
@@ -95,18 +99,23 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
                                 else -> error("Unsupported review format")
                             })
                     }
-                    val ranked = ReviewSession.recommend(candidates, available, known, options,
+                    val selection = ReviewSession.continuing(candidates, available, known, options,
                         revision, ReviewEvidence.consolidate(history, revision,
-                            copy.associate { it.id() to ReviewController.activityDigest(it) }))
-                    if (ranked.isEmpty()) {
-                        State(recommendationStatus = RecommendationStatus.NO_ELIGIBLE)
+                            copy.associate { it.id() to ReviewController.activityDigest(it) }),seed,round)
+                    val ranked = selection.recommendations
+                    if (selection.eligibleCount == 0) {
+                        State(recommendationStatus = RecommendationStatus.NO_ELIGIBLE,selection=selection)
+                    } else if (ranked.isEmpty()) {
+                        State(recommendationStatus = RecommendationStatus.ROUND_EXHAUSTED,selection=selection)
+                    } else if (selection.exhausted && !acceptShort) {
+                        State(recommendationStatus = RecommendationStatus.SHORT_ROUND,selection=selection)
                     } else {
                         val byId = copy.associateBy { it.id() }
                         val selected = ranked.map { byId.getValue(it.activity.id) }
                         val next = ReviewCoordinator.start(store, revision, selected, options.purpose)
                         coordinator = next
                         State(view = next.view(), recommendationStatus = RecommendationStatus.STARTED,
-                            recommendations = java.util.List.copyOf(ranked))
+                            recommendations = java.util.List.copyOf(ranked),selection=selection)
                     }
                 }
             }
