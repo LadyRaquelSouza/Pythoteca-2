@@ -170,6 +170,11 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
     class ArchiveFull : IOException("Review archive budget exhausted")
     private val file: AtomicFile
     private val archiveDir: File
+    private data class CachedEntry(val digest: String, val entry: ReviewHistory.Entry)
+    private var historyCache: Map<String,CachedEntry> = emptyMap()
+    data class HistoryRead(val entries: List<ReviewHistory.Entry>, val usage: ArchiveUsage,
+                           val decoded: Int, val reused: Int)
+
     init {
         require(name.matches(Regex("[a-z0-9-]{1,64}")))
         val root = context.applicationContext.noBackupFilesDir
@@ -281,21 +286,46 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
 
     fun archiveUsage(): ArchiveUsage = synchronized(lock) { inventory().usage }
 
-    /** Read one record at a time under the same budget used for admission.
-     * Existing over-budget archives remain untouched and individually readable.
+    /** Reuse only projections whose entire on-disk envelope still matches.
+     * Metadata alone cannot detect same-length corruption or restored timestamps.
+     * Cache is process-local and disposable; a failed scan publishes nothing.
      */
-    fun history(): List<ReviewHistory.Entry> = synchronized(lock) {
+    fun history(): List<ReviewHistory.Entry> = historyRead().entries
+
+    fun historyRead(): HistoryRead = synchronized(lock) {
         val inventory = inventory()
         require(inventory.usage.sessions <= budget.sessions && inventory.usage.bytes <= budget.bytes) {
             "Archive read budget"
         }
-        val result = ArrayList<ReviewHistory.Entry>()
-        for (id in inventory.ids) {
-            val target = AtomicFile(File(archiveDir,id))
-            val saved = readArchive(target) ?: continue // uncommitted .new only
-            result.add(ReviewHistory.entry(saved))
+        val next = HashMap<String,CachedEntry>()
+        var decoded = 0
+        var reused = 0
+        try {
+            for (id in inventory.ids) {
+                val target = AtomicFile(File(archiveDir,id))
+                if (!target.baseFile.exists() && !File(target.baseFile.path + ".bak").exists()) continue
+                val bytes = target.openRead().use { ReviewCheckpointCodec.readBounded(it) }
+                val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+                    .joinToString("") { "%02x".format(it.toInt() and 255) }
+                val cached = historyCache[id]
+                if (cached != null && cached.digest == digest) {
+                    next[id] = cached
+                    reused++
+                } else {
+                    val saved = ReviewCheckpointCodec.decode(bytes)
+                    require(saved.checkpoint.finished && saved.sessionId == id)
+                    next[id] = CachedEntry(digest,ReviewHistory.entry(saved))
+                    decoded++
+                }
+            }
+            val entries = java.util.List.copyOf(next.values.map { it.entry }
+                .sortedWith(compareByDescending<ReviewHistory.Entry> { it.finishedAt }.thenBy { it.sessionId }))
+            historyCache = java.util.Map.copyOf(next)
+            HistoryRead(entries,inventory.usage,decoded,reused)
+        } catch (e: Exception) {
+            historyCache = emptyMap()
+            throw e
         }
-        result.sortedWith(compareByDescending<ReviewHistory.Entry> { it.finishedAt }.thenBy { it.sessionId })
     }
 
     private fun readArchive(target: AtomicFile): ReviewCheckpointCodec.Saved? {
