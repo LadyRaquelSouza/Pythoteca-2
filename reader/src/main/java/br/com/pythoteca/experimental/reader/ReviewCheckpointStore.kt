@@ -589,7 +589,7 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
 
     data class StorageStatus(val local: ArchiveUsage, val registeredSegments: Int,
         val uniqueSessions: Int, val sessionLimit: Int, val segmentLimit: Int,
-        val segmentBytes: Long, val canAddSession: Boolean)
+        val segmentBytes: Long, val belowGlobalSessionLimit: Boolean)
 
     /** Verified global occupancy, not a guarantee of physical free space. */
     fun storageStatus(): StorageStatus = synchronized(lock) {
