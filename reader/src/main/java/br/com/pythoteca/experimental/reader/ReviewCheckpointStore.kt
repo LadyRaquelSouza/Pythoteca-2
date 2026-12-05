@@ -286,6 +286,40 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
 
     fun archiveUsage(): ArchiveUsage = synchronized(lock) { inventory().usage }
 
+    data class Capacity(val usage: ArchiveUsage, val limit: ArchiveBudget, val activeFinished: Boolean,
+                        val activeBytes: Int, val canArchiveActive: Boolean)
+    fun capacity(): Capacity = synchronized(lock) {
+        val inventory = inventory()
+        val active = read()
+        val bytes = if (active == null) 0 else ReviewCheckpointCodec.encode(active).size
+        val finished = active?.checkpoint?.finished == true
+        val alreadyCopied = if (finished && active != null)
+            readArchive(AtomicFile(File(archiveDir,active.sessionId))) == active else false
+        Capacity(inventory.usage,budget,finished,bytes,finished && (alreadyCopied ||
+            (active != null && (active.sessionId in inventory.ids || inventory.usage.sessions < budget.sessions) &&
+                bytes.toLong() <= budget.bytes - inventory.usage.bytes)))
+    }
+
+    /** Caller owns the destination and must discard incomplete output on failure.
+     * Includes the active slot; an interrupted archive copy is exported once.
+     * No deletion or import side effects.
+     */
+    fun exportTo(destination: OutputStream): ReviewHistoryBackup.Receipt = synchronized(lock) {
+        val inventory = inventory()
+        require(inventory.usage.sessions <= 1000 && inventory.usage.bytes <= 64L*1024*1024)
+        val active = read()
+        val ids = inventory.ids.filter { id ->
+            val target = File(archiveDir,id)
+            target.exists() || File(target.path + ".bak").exists()
+        }
+        val duplicate = active != null && active.sessionId in ids
+        if (duplicate) require(readArchive(AtomicFile(File(archiveDir,active!!.sessionId))) == active)
+        val archived = ids.filter { !duplicate || it != active?.sessionId }
+        ReviewHistoryBackup.write(destination,archived.size,active) { index ->
+            requireNotNull(readArchive(AtomicFile(File(archiveDir,archived[index]))))
+        }
+    }
+
     /** Reuse only projections whose entire on-disk envelope still matches.
      * Metadata alone cannot detect same-length corruption or restored timestamps.
      * Cache is process-local and disposable; a failed scan publishes nothing.
