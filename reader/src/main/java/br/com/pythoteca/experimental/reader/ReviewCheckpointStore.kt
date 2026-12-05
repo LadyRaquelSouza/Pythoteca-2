@@ -461,7 +461,24 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
      * No deletion or import side effects.
      */
     fun exportTo(destination: OutputStream): ReviewHistoryBackup.Receipt = synchronized(lock) {
-        require(segments.registered().isEmpty()) { "Full segmented backup not yet supported" }
+        require(segments.registered().isEmpty()) { "Use complete segmented backup" }
+        exportLocal(destination)
+    }
+
+    /** Full snapshot, including the active slot and every registered segment. */
+    fun exportSet(destination: OutputStream): ReviewBackupSet.Receipt = synchronized(lock) {
+        val unified = recommendationHistory()
+        val active = read()
+        if (active != null) {
+            val duplicate = unified.singleOrNull { it.sessionId == active.sessionId }
+            require(duplicate == null || (active.checkpoint.finished &&
+                duplicate == ReviewHistory.entry(active)))
+        }
+        ReviewBackupSet.write(destination,legacyFile.parentFile!!,segments.registered(),
+            { exportLocal(it) }, { id,out -> segments.copyRegistered(id,out) })
+    }
+
+    private fun exportLocal(destination: OutputStream): ReviewHistoryBackup.Receipt {
         val inventory = inventory()
         require(inventory.usage.sessions <= 1000 && inventory.usage.bytes <= 64L*1024*1024)
         val active = read()
@@ -472,7 +489,7 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         val duplicate = active != null && active.sessionId in ids
         if (duplicate) require(readArchive(AtomicFile(File(archiveDir,active!!.sessionId))) == active)
         val archived = ids.filter { !duplicate || it != active?.sessionId }
-        ReviewHistoryBackup.write(destination,archived.size,active) { index ->
+        return ReviewHistoryBackup.write(destination,archived.size,active) { index ->
             requireNotNull(readArchive(AtomicFile(File(archiveDir,archived[index]))))
         }
     }
