@@ -171,6 +171,8 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
     private val legacyFile: File
     private val legacyArchive: File
     private val restoredRoot: File
+    private val segmentRoot: File
+    private val segments: ReviewSegmentRegistry
     private val file: AtomicFile get() = AtomicFile(if (restored()) File(restoredRoot,"active") else legacyFile)
     private val archiveDir: File get() = if (restored()) File(restoredRoot,"archive") else legacyArchive
     private data class CachedEntry(val digest: String, val entry: ReviewHistory.Entry)
@@ -184,6 +186,8 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         legacyFile = File(root,name)
         legacyArchive = File(root,"$name-archive")
         restoredRoot = File(root,"$name-restored")
+        segmentRoot = File(root,"$name-segments")
+        segments = ReviewSegmentRegistry(segmentRoot)
     }
 
     private fun exists(path: File): Boolean = java.nio.file.Files.exists(path.toPath(),
@@ -206,7 +210,7 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
      * All cooperating stores resolve the root under the same process-local lock.
      */
     fun restore(stage: ReviewRestoreStage): Boolean = synchronized(lock) {
-        if (restored() || !legacyEmpty()) return@synchronized false
+        if (restored() || !legacyEmpty() || segments.registered().isNotEmpty()) return@synchronized false
         stage.verify()
         require(stage.receipt.archived <= budget.sessions)
         val transaction = java.nio.file.Files.createTempDirectory(
@@ -415,6 +419,16 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
      * Cache is process-local and disposable; a failed scan publishes nothing.
      */
     fun history(): List<ReviewHistory.Entry> = historyRead().entries
+
+    fun registerSegment(source: InputStream): String = synchronized(lock) {
+        segments.register(source,history())
+    }
+
+    fun registeredSegments(): List<String> = synchronized(lock) { segments.registered() }
+
+    fun recommendationHistory(): List<ReviewHistory.Entry> = synchronized(lock) {
+        ReviewUnifiedHistory.merge(history(),segments.history()).entries
+    }
 
     /** Caller explicitly supplies segment streams from trusted personal storage.
      * No source is registered or retained by this read-only operation.

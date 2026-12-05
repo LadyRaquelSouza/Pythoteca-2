@@ -88,7 +88,7 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
             if (store.load() != null) {
                 State(view = coordinator?.view(), recommendationStatus = RecommendationStatus.SLOT_OCCUPIED)
             } else {
-                val history = try { store.history() } catch (_: Exception) { null }
+                val history = try { store.recommendationHistory() } catch (_: Exception) { null }
                 if (history == null) {
                     State(view = coordinator?.view(), recommendationStatus = RecommendationStatus.HISTORY_UNAVAILABLE)
                 } else {
