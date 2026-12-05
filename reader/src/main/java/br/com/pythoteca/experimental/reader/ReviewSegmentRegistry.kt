@@ -34,8 +34,13 @@ internal class ReviewSegmentRegistry(private val root: File) {
         val text = bytes.toString(Charsets.US_ASCII)
         require(text.endsWith("\n"))
         val lines = text.dropLast(1).split("\n")
-        require(lines.first() == "PYTHSEG1")
-        val ids = lines.drop(1)
+        require(lines.first() in setOf("PYTHSEG1","PYTHSEG2"))
+        val ids = if (lines.first() == "PYTHSEG2") {
+            require(lines.size >= 2)
+            val payload = lines.dropLast(1).joinToString("\n",postfix="\n")
+            require(hash(payload.toByteArray(Charsets.US_ASCII)) == lines.last()) { "Manifest checksum" }
+            lines.drop(1).dropLast(1)
+        } else lines.drop(1)
         require(ids.size <= ReviewUnifiedHistory.MAX_SEGMENTS && ids == ids.distinct().sorted() &&
             ids.all { it.matches(pattern) })
         return ids
@@ -55,6 +60,17 @@ internal class ReviewSegmentRegistry(private val root: File) {
     }
 
     fun history(): List<List<ReviewHistory.Entry>> = ids().map { read(it) }
+
+    /** Upgrade legacy manifest before any transfer; verify all referenced records. */
+    fun seal(): List<List<ReviewHistory.Entry>> {
+        val current = ids()
+        val entries = current.map { read(it) }
+        if (current.isNotEmpty()) {
+            writeIds(current)
+            check(ids() == current)
+        }
+        return entries
+    }
     fun registered(): List<String> = java.util.List.copyOf(ids())
 
     /** Explicit import of a user-authorized segment. Source stream belongs to caller.
@@ -86,6 +102,9 @@ internal class ReviewSegmentRegistry(private val root: File) {
             val candidate = temp.inputStream().use { ReviewHistoryBackup.segmentHistory(it) }
             if (id in old) {
                 require(candidate == existing[old.indexOf(id)])
+                ReviewUnifiedHistory.merge(local,existing)
+                writeIds(old)
+                check(ids() == old)
                 return id
             }
             require(old.size < ReviewUnifiedHistory.MAX_SEGMENTS)
@@ -106,8 +125,12 @@ internal class ReviewSegmentRegistry(private val root: File) {
         }
     }
 
+    private fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it.toInt() and 255) }
+
     private fun writeIds(ids: List<String>) {
-        val bytes = (listOf("PYTHSEG1")+ids).joinToString("\n",postfix="\n").toByteArray(Charsets.US_ASCII)
+        val payload = (listOf("PYTHSEG2")+ids).joinToString("\n",postfix="\n")
+        val bytes = (payload+hash(payload.toByteArray(Charsets.US_ASCII))+"\n").toByteArray(Charsets.US_ASCII)
         val out = manifest.startWrite()
         try {
             out.write(bytes)
