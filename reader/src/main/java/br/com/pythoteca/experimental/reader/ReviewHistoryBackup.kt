@@ -45,6 +45,20 @@ internal object ReviewHistoryBackup {
         return Receipt(archived,active != null,total,hex(checksum))
     }
 
+    /** Read only derived evidence from a complete standalone archive segment.
+     * Do not return partial entries on failure, and never expose drafts.
+     */
+    fun segmentHistory(source: InputStream): List<ReviewHistory.Entry> {
+        val entries = ArrayList<ReviewHistory.Entry>()
+        val receipt = parse(source) { saved, active ->
+            require(!active) { "Segment must contain archived sessions only" }
+            entries.add(ReviewHistory.entry(saved))
+        }
+        require(!receipt.hasActive && receipt.archived > 0)
+        return java.util.List.copyOf(entries.sortedWith(
+            compareByDescending<ReviewHistory.Entry> { it.finishedAt }.thenBy { it.sessionId }))
+    }
+
     /** Full validation before any future restore. Reads one bounded record at a time.
      * No callback exposes unverified partial records or private drafts.
      */
