@@ -105,6 +105,22 @@ internal object ReviewBackupSet {
         val expected = ByteArray(32)
         input.readFully(expected)
         require(MessageDigest.isEqual(checksum,expected) && input.read() == -1)
+        // Validate the logical set as well as its individual envelopes.
+        val local = ArrayList<ReviewHistory.Entry>()
+        var active: ReviewCheckpointCodec.Saved? = null
+        File(directory,"local").inputStream().use { stream ->
+            ReviewHistoryBackup.parse(stream) { saved,isActive ->
+                if (isActive) active = saved else local.add(ReviewHistory.entry(saved))
+            }
+        }
+        val segments = ids.map { id ->
+            File(directory,"$id.segment").inputStream().use { ReviewHistoryBackup.segmentHistory(it) }
+        }
+        val unified = ReviewUnifiedHistory.merge(local,segments).entries
+        active?.let { saved ->
+            val duplicate = unified.singleOrNull { it.sessionId == saved.sessionId }
+            require(duplicate == null || (saved.checkpoint.finished && duplicate == ReviewHistory.entry(saved)))
+        }
         return Receipt(requireNotNull(localReceipt),java.util.List.copyOf(ids),hex(checksum))
     }
 
