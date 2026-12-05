@@ -37,8 +37,7 @@ internal class ReviewRestoreStage private constructor(
             if (file.name != "active") require(file.name == saved.sessionId && saved.checkpoint.finished)
             return saved
         }
-        // Preserve source record order separately: file names have a fixed ordinal prefix below.
-        // The canonical export writer expects original order, not chronological order.
+        // Canonical store export uses ascending UUID order, not chronological order.
         val checked = ReviewHistoryBackup.write(object : OutputStream() {
             override fun write(b: Int) {}
             override fun write(b: ByteArray, off: Int, len: Int) {}
