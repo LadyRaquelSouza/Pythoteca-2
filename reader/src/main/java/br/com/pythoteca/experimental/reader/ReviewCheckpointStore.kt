@@ -416,6 +416,18 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
      */
     fun history(): List<ReviewHistory.Entry> = historyRead().entries
 
+    /** Caller explicitly supplies segment streams from trusted personal storage.
+     * No source is registered or retained by this read-only operation.
+     */
+    fun unifiedHistory(segments: List<() -> InputStream>): ReviewUnifiedHistory.Result = synchronized(lock) {
+        require(segments.size <= ReviewUnifiedHistory.MAX_SEGMENTS)
+        val local = history()
+        val external = segments.map { open ->
+            open().use { ReviewHistoryBackup.segmentHistory(it) }
+        }
+        ReviewUnifiedHistory.merge(local,external)
+    }
+
     fun historyRead(): HistoryRead = synchronized(lock) {
         val inventory = inventory()
         require(inventory.usage.sessions <= budget.sessions && inventory.usage.bytes <= budget.bytes) {
