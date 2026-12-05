@@ -41,6 +41,7 @@ internal object AssessmentUsageCheck {
         check(runCatching { identity(10).copy(generation = 0) }.isFailure)
         check(runCatching { identity(10).copy(activityDigest = "bad") }.isFailure)
         check(runCatching { success.copy(disposition = U.Disposition.UNKNOWN) }.isFailure)
+        AssessmentQuotaWindowsCheck.run()
         println("ASSESSMENT_USAGE_OK")
     }
 }
