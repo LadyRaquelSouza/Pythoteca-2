@@ -214,7 +214,7 @@ internal object ReviewHistoryBackupCheck {
                 val occupancy = reopenedSet.storageStatus()
                 check(occupancy.uniqueSessions == 1 && occupancy.local.sessions == 0 &&
                     occupancy.registeredSegments == 1 && occupancy.segmentBytes == segmentBytes.size.toLong() &&
-                    occupancy.canAddSession)
+                    occupancy.belowGlobalSessionLimit)
                 val roundtrip = ByteArrayOutputStream()
                 check(reopenedSet.exportSet(roundtrip) == setReceipt)
                 check(roundtrip.toByteArray().contentEquals(setBytes))
