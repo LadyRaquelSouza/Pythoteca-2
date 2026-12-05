@@ -7,6 +7,7 @@ object ProgressBackupCheck {
     @JvmStatic fun run(context: Context) {
         ReviewSessionCheck.run()
         ReviewControllerCheck.run()
+        AssessmentContractCheck.run()
         ReviewCheckpointStoreCheck.run(context)
         ReviewCoordinatorCheck.run(context)
         ReviewWorkerCheck.run(context)
