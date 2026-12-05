@@ -73,6 +73,13 @@ internal class ReviewSegmentRegistry(private val root: File) {
     }
     fun registered(): List<String> = java.util.List.copyOf(ids())
 
+    /** Counts registered envelopes only, not temporary or orphan files. */
+    fun registeredBytes(): Long = ids().fold(0L) { total,id ->
+        val file = segment(id)
+        require(Files.isRegularFile(file.toPath(),noFollow) && file.length() in 1..maxBytes)
+        Math.addExact(total,file.length())
+    }
+
     /** Copy exact registered envelopes, not merely derived evidence. */
     fun copyRegistered(id: String, destination: OutputStream): Long {
         require(id in ids())
