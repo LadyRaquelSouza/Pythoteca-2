@@ -160,14 +160,39 @@ internal object ReviewHistoryBackupCheck {
                 bytes.copyOf().also { it[30]=(it[30].toInt() xor 1).toByte() })) {
                 check(runCatching { ReviewHistoryBackup.verify(ByteArrayInputStream(bad)) }.isFailure)
             }
-            val damaged = File(dir,saved.sessionId)
+            // Simulate copy/manifest committed before redundant archive deletion.
+            val transferRoot = File(root,"$name-segments")
+            val transferred = store.registerSegment(ByteArrayInputStream(segmentBytes))
+            val before = store.recommendationHistory()
+            val manifest = File(transferRoot,"manifest")
+            val manifestBytes = manifest.readBytes()
+            check(manifest.readText().startsWith("PYTHSEG2\n"))
+            manifest.writeBytes(manifestBytes.copyOf().also { it[it.lastIndex-1] =
+                (it[it.lastIndex-1].toInt() xor 1).toByte() })
+            check(runCatching { store.releaseRedundant(transferred,setOf(saved.sessionId)) }.isFailure)
+            check(store.loadArchived(saved.sessionId) == saved)
+            manifest.writeBytes(manifestBytes)
+            check(runCatching { store.exportTo(ByteArrayOutputStream()) }.isFailure)
+            check(runCatching { store.releaseRedundant(transferred,setOf(pending.sessionId)) }.isFailure)
+            val moved = store.transferArchived(setOf(saved.sessionId))
+            check(moved == transferred)
+            check(store.archiveUsage().sessions == 0 && store.loadArchived(saved.sessionId) == null)
+            check(store.recommendationHistory() == before)
+            check(store.releaseRedundant(moved,setOf(saved.sessionId)) == 0)
+            check(second.archive() == ReviewCoordinator.Outcome.SAVED)
+            check(store.load() == null && store.recommendationHistory().size == 2)
+            check(ReviewCheckpointStore(context,name).recommendationHistory() == store.recommendationHistory())
+            val third = ReviewCoordinator.start(store,revision,items,purpose)
+            check(third.view().response.result == ReviewController.Result.UNANSWERED)
+            val damaged = File(dir,pending.sessionId)
             damaged.writeBytes(byteArrayOf(1,2,3))
             check(runCatching { export() }.isFailure)
-            check(store.load() == pending && damaged.readBytes().contentEquals(byteArrayOf(1,2,3)))
+            check(store.load()?.sessionId == third.view().sessionId && damaged.readBytes().contentEquals(byteArrayOf(1,2,3)))
             android.util.Log.i("PythotecaProbe","REVIEW_HISTORY_BACKUP_OK")
         } finally {
             AtomicFile(File(root,name)).delete()
             dir.deleteRecursively()
+            File(root,"$name-segments").deleteRecursively()
         }
     }
 }
