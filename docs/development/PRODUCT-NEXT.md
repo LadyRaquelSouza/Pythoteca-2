@@ -1,5 +1,7 @@
 # Próximos marcos do produto
 
+**Decisão vigente H1-D01 (05/12/2026):** a mantenedora retirou a autoavaliação discursiva provisória do planejamento da Revisão. Não implementar novos julgamentos autodeclarados nem exceções de acesso ao gabarito. Resposta sem avaliação confirmada permanece pendente, sem pontuação ou desbloqueio; preservar tentativa para avaliação posterior. Registros históricos anteriores permanecem como tais, sem promoção a acerto. Menções anteriores à proposta provisória são históricas e não constituem requisitos vigentes. A decisão não elimina reflexão qualitativa de Multi ou declaração voluntária de domínio, que são mecanismos distintos.
+
 Base 88379800ef95c2527d41fb7bd6cf89a81c32b230. Meta de uso pessoal para revisão da semana de provas, sem prazo garantido ou edição descartável. Manter roadmap original e agrupar mudanças coerentes; executar frentes independentes em paralelo. Consultar implementação original privada como referência de requisitos, sem publicar material privado. Pythoteca por dentro continua apêndice pedagógico separado do catálogo.
 
 ## Regra de prioridade e critérios de passagem
