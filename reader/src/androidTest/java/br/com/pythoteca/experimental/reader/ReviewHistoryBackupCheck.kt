@@ -211,6 +211,10 @@ internal object ReviewHistoryBackupCheck {
                 check(setStore.restoreSet(ByteArrayInputStream(setBytes)))
                 check(reopenedSet.load() == pending && reopenedSet.recommendationHistory() == before)
                 check(reopenedSet.registeredSegments() == listOf(moved))
+                val occupancy = reopenedSet.storageStatus()
+                check(occupancy.uniqueSessions == 1 && occupancy.local.sessions == 0 &&
+                    occupancy.registeredSegments == 1 && occupancy.segmentBytes == segmentBytes.size.toLong() &&
+                    occupancy.canAddSession)
                 val roundtrip = ByteArrayOutputStream()
                 check(reopenedSet.exportSet(roundtrip) == setReceipt)
                 check(roundtrip.toByteArray().contentEquals(setBytes))
@@ -222,6 +226,9 @@ internal object ReviewHistoryBackupCheck {
                 check(reopenedSet.load() != null)
                 check(File(setRoot,"segments/$moved.segment").delete())
                 check(runCatching { reopenedSet.recommendationHistory() }.isFailure)
+                check(File(setRoot,"segments").deleteRecursively())
+                check(runCatching { reopenedSet.recommendationHistory() }.isFailure)
+                check(runCatching { reopenedSet.storageStatus() }.isFailure)
             } finally { setRoot.deleteRecursively() }
             check(store.load() == pending && store.recommendationHistory() == before)
             check(store.releaseRedundant(moved,setOf(saved.sessionId)) == 0)
