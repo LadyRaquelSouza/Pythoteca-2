@@ -168,8 +168,11 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
     data class ArchiveUsage(val sessions: Int, val bytes: Long)
     private data class Inventory(val ids: Set<String>, val usage: ArchiveUsage)
     class ArchiveFull : IOException("Review archive budget exhausted")
-    private val file: AtomicFile
-    private val archiveDir: File
+    private val legacyFile: File
+    private val legacyArchive: File
+    private val restoredRoot: File
+    private val file: AtomicFile get() = AtomicFile(if (restored()) File(restoredRoot,"active") else legacyFile)
+    private val archiveDir: File get() = if (restored()) File(restoredRoot,"archive") else legacyArchive
     private data class CachedEntry(val digest: String, val entry: ReviewHistory.Entry)
     private var historyCache: Map<String,CachedEntry> = emptyMap()
     data class HistoryRead(val entries: List<ReviewHistory.Entry>, val usage: ArchiveUsage,
@@ -178,8 +181,71 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
     init {
         require(name.matches(Regex("[a-z0-9-]{1,64}")))
         val root = context.applicationContext.noBackupFilesDir
-        file = AtomicFile(File(root, name))
-        archiveDir = File(root, "$name-archive")
+        legacyFile = File(root,name)
+        legacyArchive = File(root,"$name-archive")
+        restoredRoot = File(root,"$name-restored")
+    }
+
+    private fun exists(path: File): Boolean = java.nio.file.Files.exists(path.toPath(),
+        java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    private fun legacyEmpty(): Boolean =
+        listOf(legacyFile,File(legacyFile.path+".bak"),File(legacyFile.path+".new")).none { exists(it) } &&
+            (!exists(legacyArchive) || (java.nio.file.Files.isDirectory(legacyArchive.toPath(),
+                java.nio.file.LinkOption.NOFOLLOW_LINKS) && legacyArchive.listFiles()?.isEmpty() == true))
+
+    private fun restored(): Boolean {
+        if (!exists(restoredRoot)) return false
+        check(java.nio.file.Files.isDirectory(restoredRoot.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        check(legacyEmpty()) { "Conflicting review roots" }
+        check(java.nio.file.Files.isDirectory(File(restoredRoot,"archive").toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        return true
+    }
+
+    /** Empty-destination only. Publish an entire verified tree by same-filesystem atomic rename.
+     * No fallback to per-record publication. Interrupted preparations remain invisible.
+     * All cooperating stores resolve the root under the same process-local lock.
+     */
+    fun restore(stage: ReviewRestoreStage): Boolean = synchronized(lock) {
+        if (restored() || !legacyEmpty()) return@synchronized false
+        stage.verify()
+        require(stage.receipt.archived <= budget.sessions)
+        val transaction = java.nio.file.Files.createTempDirectory(
+            restoredRoot.parentFile!!.toPath(),"review-promote-").toFile()
+        try {
+            val records = File(transaction,"records")
+            check(records.mkdir())
+            stage.copyTo(records)
+            val archive = File(transaction,"archive")
+            check(archive.mkdir())
+            var bytes = 0L
+            for (record in requireNotNull(records.listFiles())) {
+                val target = if (record.name == "active") File(transaction,"active")
+                    else File(archive,record.name).also { bytes += record.length() }
+                java.nio.file.Files.move(record.toPath(),target.toPath())
+            }
+            check(records.delete())
+            require(bytes <= budget.bytes)
+            // Reconstruct from the exact tree to be published.
+            val active = File(transaction,"active").takeIf { it.exists() }?.inputStream()?.use {
+                ReviewCheckpointCodec.decode(ReviewCheckpointCodec.readBounded(it))
+            }
+            val archived = requireNotNull(archive.listFiles()).sortedBy { it.name }
+            val receipt = ReviewHistoryBackup.write(object : OutputStream() {
+                override fun write(b: Int) {}
+                override fun write(b: ByteArray, off: Int, len: Int) {}
+            },archived.size,active) { index ->
+                requireNotNull(readArchive(AtomicFile(archived[index])))
+            }
+            require(receipt == stage.receipt)
+            check(!exists(restoredRoot) && legacyEmpty())
+            java.nio.file.Files.move(transaction.toPath(),restoredRoot.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            historyCache = emptyMap()
+            check(restored())
+            true
+        } finally {
+            if (transaction.exists()) check(transaction.deleteRecursively()) { "Cannot clean restore transaction" }
+        }
     }
     fun load(): ReviewCheckpointCodec.Saved? = synchronized(lock) { read() }
     private fun read(): ReviewCheckpointCodec.Saved? {
