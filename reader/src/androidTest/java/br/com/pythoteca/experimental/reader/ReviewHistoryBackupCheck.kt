@@ -59,6 +59,25 @@ internal object ReviewHistoryBackupCheck {
             check(runCatching { store.exportSegment(setOf(pending.sessionId),ByteArrayOutputStream()) }.isFailure)
             check(runCatching { store.exportSegment(emptySet(),ByteArrayOutputStream()) }.isFailure)
             check(store.load() == pending && store.loadArchived(saved.sessionId) == saved)
+            val unified = store.unifiedHistory(listOf({ ByteArrayInputStream(segmentBytes) },
+                { ByteArrayInputStream(segmentBytes) }))
+            check(unified.entries == store.history() && unified.duplicates == 2)
+            val evidence = ReviewEvidence.consolidate(unified.entries,revision)
+            check(evidence.profile(item.id(),purpose).let { it.correct == 1 && it.priorErrors == 1 })
+            val different = saved.copy(checkpoint=saved.checkpoint.copy(responses=
+                saved.checkpoint.responses.map { it.copy(draft="a") }))
+            val conflict = ByteArrayOutputStream()
+            ReviewHistoryBackup.write(conflict,1,null) { different }
+            check(runCatching { store.unifiedHistory(listOf({
+                ByteArrayInputStream(conflict.toByteArray()) })) }.isFailure)
+            check(runCatching { store.unifiedHistory(listOf({
+                ByteArrayInputStream(segmentBytes.copyOf(segmentBytes.size-1)) })) }.isFailure)
+            val extra = pending.copy(sessionId=UUID.randomUUID().toString())
+            val external = ByteArrayOutputStream()
+            ReviewHistoryBackup.write(external,1,null) { extra }
+            val combined = store.unifiedHistory(listOf({ ByteArrayInputStream(external.toByteArray()) }))
+            check(combined.entries.size == 2 && combined.duplicates == 0)
+            check(store.history().size == 1 && store.load() == pending)
             val (bytes,receipt) = export()
             check(runCatching { ReviewHistoryBackup.segmentHistory(ByteArrayInputStream(bytes)) }.isFailure)
             check(receipt.archived == 1 && receipt.hasActive)
