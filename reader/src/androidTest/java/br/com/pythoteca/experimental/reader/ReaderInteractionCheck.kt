@@ -267,6 +267,11 @@ object ReaderInteractionCheck {
                     inspect(instrumentation.uiAutomation.rootInActiveWindow,0)
                 }
                 protectedContentAbsent()
+                click("○ Errada")
+                click("Conferir resposta")
+                node("Resposta incorreta. A referência permanece bloqueada.")
+                protectedContentAbsent()
+                click("Tentar novamente")
                 click("○ Certa")
                 click("Conferir resposta")
                 node("Resposta correta")

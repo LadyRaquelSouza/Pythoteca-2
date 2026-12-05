@@ -57,7 +57,11 @@ internal fun ReviewResolution(controller: ReviewController, onClose: () -> Unit)
     }
     when (response.result) {
         ReviewController.Result.CORRECT -> Text("Resposta correta")
-        ReviewController.Result.INCORRECT -> Text("Resposta incorreta. A referência permanece bloqueada.")
+        ReviewController.Result.INCORRECT -> {
+            Text("Resposta incorreta. A referência permanece bloqueada.")
+            OutlinedButton(enabled = response.priorErrors.size < ReviewController.MAX_PRIOR_ERRORS,
+                onClick = { if (controller.retry()) revision++ }) { Text("Tentar novamente") }
+        }
         ReviewController.Result.SELF_REVIEWED -> Text("Autoavaliação registrada")
         ReviewController.Result.UNANSWERED -> Unit
     }

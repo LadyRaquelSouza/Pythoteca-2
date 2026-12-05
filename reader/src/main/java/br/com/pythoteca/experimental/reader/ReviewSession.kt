@@ -61,17 +61,17 @@ internal object ReviewSession {
         }
         fun profile(activity: Activity) = evidence.profile(activity.id, request.purpose)
         val byEvidence = compareBy<Activity>(
-            { a -> profile(a).let { if (it.answered == 0) 0 else if (it.lastAnsweredAt > 0) 1 else 2 } },
+            { a -> profile(a).let { if (it.confirmedAttempts == 0) 0 else if (it.lastAnsweredAt > 0) 1 else 2 } },
             { a -> profile(a).lastAnsweredAt },
-            { a -> if (profile(a).incorrect > 0) 0 else 1 }
+            { a -> if (profile(a).historicalErrors > 0) 0 else 1 }
         )
         return selectOrdered(bank, availableModules, knownModules, request, capabilities, byEvidence)
             .map { activity ->
                 val p = profile(activity)
                 Recommendation(activity, when {
-                    p.answered == 0 -> RecommendationReason.NO_CONFIRMED_ANSWER
+                    p.confirmedAttempts == 0 -> RecommendationReason.NO_CONFIRMED_ANSWER
                     p.lastAnsweredAt == 0L -> RecommendationReason.NO_KNOWN_ANSWER_DATE
-                    p.incorrect > 0 -> RecommendationReason.HISTORICAL_ERRORS
+                    p.historicalErrors > 0 -> RecommendationReason.HISTORICAL_ERRORS
                     else -> RecommendationReason.KNOWN_CONFIRMED_ANSWER_DATE
                 })
             }

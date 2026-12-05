@@ -14,8 +14,10 @@ internal class ReviewController(
         val draft: String = "",
         val result: Result = Result.UNANSWERED,
         val hintsShown: Int = 0,
-        val solutionSeen: Boolean = false
+        val solutionSeen: Boolean = false,
+        val priorErrors: List<FailedAttempt> = emptyList()
     )
+    data class FailedAttempt(val optionId: String, val hintsShown: Int, val solutionSeen: Boolean)
     data class Summary(
         val total: Int, val unanswered: Int, val correct: Int, val incorrect: Int,
         val selfReviewed: Int, val assisted: Int
@@ -75,6 +77,17 @@ internal class ReviewController(
         return items[position].solution()
     }
     fun revealedSolution(): String? = if (canConsult() && response().solutionSeen) items[position].solution() else null
+    /** Preserve the previous confirmed error before clearing the editable draft.
+     * The existing session/activity identity plus ordinal identifies each attempt.
+     * No elimination hints or automatic repeat after a correct answer.
+     */
+    fun retry(): Boolean {
+        val old = response()
+        if (finished || old.result != Result.INCORRECT || old.priorErrors.size >= MAX_PRIOR_ERRORS) return false
+        responses[position] = Response(priorErrors = java.util.List.copyOf(old.priorErrors +
+            FailedAttempt(old.draft,old.hintsShown,old.solutionSeen)))
+        return true
+    }
     fun submit(): Boolean {
         val old = response()
         if (finished || old.result != Result.UNANSWERED || old.draft.isBlank()) return false
@@ -128,6 +141,7 @@ internal class ReviewController(
     }
     fun checkpoint(): Checkpoint = Checkpoint(1, contentDigest(), purpose, position, finished, responses.toList())
     companion object {
+        const val MAX_PRIOR_ERRORS = 31
         /** Caller supplies the original verified content. Never restore against changed questions. */
         fun restore(selected: List<ReviewBank.Activity>, saved: Checkpoint): ReviewController {
             val result = ReviewController(selected, saved.purpose)
@@ -137,6 +151,12 @@ internal class ReviewController(
             copy.forEachIndexed { index, response ->
                 val item = result.items[index]
                 require(response.draft.length <= 65536 && response.hintsShown in 0..item.hints().size)
+                require(response.priorErrors.size <= MAX_PRIOR_ERRORS)
+                require(response.priorErrors.all { attempt ->
+                    item.format() == "quiz" && attempt.optionId != item.answer() &&
+                        item.options().any { it.id() == attempt.optionId } &&
+                        attempt.hintsShown in 0..item.hints().size
+                })
                 if (item.format() == "quiz") {
                     require(response.draft.isEmpty() || item.options().any { it.id() == response.draft })
                     require(when (response.result) {
@@ -150,7 +170,7 @@ internal class ReviewController(
                         (response.result == Result.SELF_REVIEWED && response.draft.isNotBlank() && response.solutionSeen))
                 }
             }
-            copy.forEachIndexed { index, response -> result.responses[index] = response }
+            copy.forEachIndexed { index, response -> result.responses[index] = response.copy(priorErrors = java.util.List.copyOf(response.priorErrors)) }
             result.position = saved.position
             result.finished = saved.finished
             return result

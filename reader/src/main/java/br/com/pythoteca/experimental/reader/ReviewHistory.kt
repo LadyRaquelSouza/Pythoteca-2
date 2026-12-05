@@ -4,7 +4,8 @@ package br.com.pythoteca.experimental.reader
 internal object ReviewHistory {
     data class Observation(
         val activityId: String, val result: ReviewController.Result,
-        val hintsShown: Int, val solutionSeen: Boolean
+        val hintsShown: Int, val solutionSeen: Boolean,
+        val priorErrorCount: Int = 0
     ) {
         val assisted: Boolean get() = hintsShown > 0 || solutionSeen
     }
@@ -29,7 +30,7 @@ internal object ReviewHistory {
         return Entry(saved.sessionId,saved.publicationRevision,saved.checkpoint.contentDigest,
             saved.checkpoint.purpose,saved.createdAt,saved.finishedAt,
             java.util.List.copyOf(saved.activityIds.zip(saved.checkpoint.responses).map { (id,response) ->
-                Observation(id,response.result,response.hintsShown,response.solutionSeen)
+                Observation(id,response.result,response.hintsShown,response.solutionSeen,response.priorErrors.size)
             }))
     }
 }
