@@ -48,7 +48,10 @@ internal object ReviewHistoryBackup {
     /** Full validation before any future restore. Reads one bounded record at a time.
      * No callback exposes unverified partial records or private drafts.
      */
-    fun verify(source: InputStream): Receipt {
+    fun verify(source: InputStream): Receipt = parse(source) { _, _ -> }
+
+    /** Only for isolated staging; callback records are not globally verified until return. */
+    internal fun parse(source: InputStream, stage: (ReviewCheckpointCodec.Saved, Boolean) -> Unit): Receipt {
         val digest = MessageDigest.getInstance("SHA-256")
         val hashed = DigestInputStream(source,digest)
         val input = DataInputStream(hashed)
@@ -74,6 +77,7 @@ internal object ReviewHistoryBackup {
             val saved = ReviewCheckpointCodec.decode(bytes)
             require(seen.add(saved.sessionId))
             require(index >= count || saved.checkpoint.finished)
+            stage(saved,index >= count)
         }
         val actual = digest.digest()
         hashed.on(false)

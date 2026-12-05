@@ -50,6 +50,23 @@ internal object ReviewHistoryBackupCheck {
             val (bytes,receipt) = export()
             check(receipt.archived == 1 && receipt.hasActive)
             check(export().first.contentEquals(bytes))
+            val stagingRoot = File(root,"$name-staging")
+            check(stagingRoot.mkdir())
+            try {
+                ReviewRestoreStage.prepare(stagingRoot,ByteArrayInputStream(bytes)).use { stage ->
+                    check(stage.receipt == receipt && stage.verify() == receipt)
+                    check(store.load() == pending && store.loadArchived(saved.sessionId) == saved)
+                    val staged = stagingRoot.listFiles()!!.single()
+                    File(staged,"active").writeBytes(byteArrayOf(1,2,3))
+                    check(runCatching { stage.verify() }.isFailure)
+                }
+                check(stagingRoot.listFiles()!!.isEmpty())
+                check(runCatching {
+                    ReviewRestoreStage.prepare(stagingRoot,ByteArrayInputStream(bytes.copyOf(bytes.size-1))).close()
+                }.isFailure)
+                check(stagingRoot.listFiles()!!.isEmpty())
+                check(store.load() == pending && store.loadArchived(saved.sessionId) == saved)
+            } finally { stagingRoot.deleteRecursively() }
             check(store.load() == pending && store.loadArchived(saved.sessionId) == saved)
             for (bad in listOf(bytes.copyOf(bytes.size-1),bytes+byteArrayOf(0),
                 bytes.copyOf().also { it[30]=(it[30].toInt() xor 1).toByte() })) {
