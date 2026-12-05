@@ -160,14 +160,85 @@ internal object ReviewHistoryBackupCheck {
                 bytes.copyOf().also { it[30]=(it[30].toInt() xor 1).toByte() })) {
                 check(runCatching { ReviewHistoryBackup.verify(ByteArrayInputStream(bad)) }.isFailure)
             }
-            val damaged = File(dir,saved.sessionId)
+            // Simulate copy/manifest committed before redundant archive deletion.
+            val transferRoot = File(root,"$name-segments")
+            val transferred = store.registerSegment(ByteArrayInputStream(segmentBytes))
+            val before = store.recommendationHistory()
+            val manifest = File(transferRoot,"manifest")
+            val manifestBytes = manifest.readBytes()
+            check(manifest.readText().startsWith("PYTHSEG2\n"))
+            manifest.writeBytes(manifestBytes.copyOf().also { it[it.lastIndex-1] =
+                (it[it.lastIndex-1].toInt() xor 1).toByte() })
+            check(runCatching { store.releaseRedundant(transferred,setOf(saved.sessionId)) }.isFailure)
+            check(store.loadArchived(saved.sessionId) == saved)
+            manifest.writeBytes(manifestBytes)
+            check(runCatching { store.exportTo(ByteArrayOutputStream()) }.isFailure)
+            check(runCatching { store.releaseRedundant(transferred,setOf(pending.sessionId)) }.isFailure)
+            val moved = store.transferArchived(setOf(saved.sessionId))
+            check(moved == transferred)
+            check(store.archiveUsage().sessions == 0 && store.loadArchived(saved.sessionId) == null)
+            check(store.recommendationHistory() == before)
+            val complete = ByteArrayOutputStream()
+            val setReceipt = store.exportSet(complete)
+            val setBytes = complete.toByteArray()
+            check(setReceipt.segments == listOf(moved) && setReceipt.local.hasActive &&
+                setReceipt.local.archived == 0)
+            check(ReviewBackupSet.verify(ByteArrayInputStream(setBytes),root) == setReceipt)
+            val extracted = java.nio.file.Files.createTempDirectory(root.toPath(),"review-set-test-").toFile()
+            try {
+                check(ReviewBackupSet.extract(ByteArrayInputStream(setBytes),extracted) == setReceipt)
+                check(File(extracted,"$moved.segment").readBytes().contentEquals(segmentBytes))
+                ReviewRestoreStage.prepare(extracted,File(extracted,"local").inputStream().let { input ->
+                    // Small synthetic fixture only; production extraction streams to disk.
+                    input.use { ByteArrayInputStream(it.readBytes()) }
+                }).use { stage -> check(stage.receipt == setReceipt.local) }
+            } finally { extracted.deleteRecursively() }
+            val again = ByteArrayOutputStream()
+            check(store.exportSet(again) == setReceipt && again.toByteArray().contentEquals(setBytes))
+            for (bad in listOf(setBytes.copyOf(setBytes.size-1),setBytes+byteArrayOf(0),
+                setBytes.copyOf().also { it[it.lastIndex]=(it.last().toInt() xor 1).toByte() })) {
+                check(runCatching { ReviewBackupSet.verify(ByteArrayInputStream(bad),root) }.isFailure)
+            }
+            val setName = name + "-set"
+            val setRoot = File(root,"$setName-restored")
+            val setStore = ReviewCheckpointStore(context,setName)
+            val reopenedSet = ReviewCheckpointStore(context,setName)
+            try {
+                check(!store.restoreSet(ByteArrayInputStream(setBytes)))
+                check(runCatching { setStore.restoreSet(ByteArrayInputStream(
+                    setBytes.copyOf(setBytes.size-1))) }.isFailure)
+                check(!setRoot.exists() && setStore.load() == null)
+                check(setStore.restoreSet(ByteArrayInputStream(setBytes)))
+                check(reopenedSet.load() == pending && reopenedSet.recommendationHistory() == before)
+                check(reopenedSet.registeredSegments() == listOf(moved))
+                val roundtrip = ByteArrayOutputStream()
+                check(reopenedSet.exportSet(roundtrip) == setReceipt)
+                check(roundtrip.toByteArray().contentEquals(setBytes))
+                check(!reopenedSet.restoreSet(ByteArrayInputStream(setBytes)))
+                val resumed = requireNotNull(ReviewCoordinator.resume(reopenedSet,revision,items))
+                check(resumed.archive() == ReviewCoordinator.Outcome.SAVED)
+                check(setStore.load() == null && setStore.recommendationHistory().size == 2)
+                ReviewCoordinator.start(setStore,revision,items,purpose)
+                check(reopenedSet.load() != null)
+                check(File(setRoot,"segments/$moved.segment").delete())
+                check(runCatching { reopenedSet.recommendationHistory() }.isFailure)
+            } finally { setRoot.deleteRecursively() }
+            check(store.load() == pending && store.recommendationHistory() == before)
+            check(store.releaseRedundant(moved,setOf(saved.sessionId)) == 0)
+            check(second.archive() == ReviewCoordinator.Outcome.SAVED)
+            check(store.load() == null && store.recommendationHistory().size == 2)
+            check(ReviewCheckpointStore(context,name).recommendationHistory() == store.recommendationHistory())
+            val third = ReviewCoordinator.start(store,revision,items,purpose)
+            check(third.view().response.result == ReviewController.Result.UNANSWERED)
+            val damaged = File(dir,pending.sessionId)
             damaged.writeBytes(byteArrayOf(1,2,3))
             check(runCatching { export() }.isFailure)
-            check(store.load() == pending && damaged.readBytes().contentEquals(byteArrayOf(1,2,3)))
+            check(store.load()?.sessionId == third.view().sessionId && damaged.readBytes().contentEquals(byteArrayOf(1,2,3)))
             android.util.Log.i("PythotecaProbe","REVIEW_HISTORY_BACKUP_OK")
         } finally {
             AtomicFile(File(root,name)).delete()
             dir.deleteRecursively()
+            File(root,"$name-segments").deleteRecursively()
         }
     }
 }
