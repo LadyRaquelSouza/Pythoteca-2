@@ -199,6 +199,30 @@ internal object ReviewHistoryBackupCheck {
                 setBytes.copyOf().also { it[it.lastIndex]=(it.last().toInt() xor 1).toByte() })) {
                 check(runCatching { ReviewBackupSet.verify(ByteArrayInputStream(bad),root) }.isFailure)
             }
+            val setName = name + "-set"
+            val setRoot = File(root,"$setName-restored")
+            val setStore = ReviewCheckpointStore(context,setName)
+            val reopenedSet = ReviewCheckpointStore(context,setName)
+            try {
+                check(!store.restoreSet(ByteArrayInputStream(setBytes)))
+                check(runCatching { setStore.restoreSet(ByteArrayInputStream(
+                    setBytes.copyOf(setBytes.size-1))) }.isFailure)
+                check(!setRoot.exists() && setStore.load() == null)
+                check(setStore.restoreSet(ByteArrayInputStream(setBytes)))
+                check(reopenedSet.load() == pending && reopenedSet.recommendationHistory() == before)
+                check(reopenedSet.registeredSegments() == listOf(moved))
+                val roundtrip = ByteArrayOutputStream()
+                check(reopenedSet.exportSet(roundtrip) == setReceipt)
+                check(roundtrip.toByteArray().contentEquals(setBytes))
+                check(!reopenedSet.restoreSet(ByteArrayInputStream(setBytes)))
+                val resumed = requireNotNull(ReviewCoordinator.resume(reopenedSet,revision,items))
+                check(resumed.archive() == ReviewCoordinator.Outcome.SAVED)
+                check(setStore.load() == null && setStore.recommendationHistory().size == 2)
+                ReviewCoordinator.start(setStore,revision,items,purpose)
+                check(reopenedSet.load() != null)
+                check(File(setRoot,"segments/$moved.segment").delete())
+                check(runCatching { reopenedSet.recommendationHistory() }.isFailure)
+            } finally { setRoot.deleteRecursively() }
             check(store.load() == pending && store.recommendationHistory() == before)
             check(store.releaseRedundant(moved,setOf(saved.sessionId)) == 0)
             check(second.archive() == ReviewCoordinator.Outcome.SAVED)
