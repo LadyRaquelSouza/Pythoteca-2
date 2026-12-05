@@ -1,0 +1,68 @@
+package br.com.pythoteca.experimental.reader
+
+import android.content.Context
+import android.util.AtomicFile
+import br.com.pythoteca.experimental.reader.catalog.ReviewBank
+import java.io.*
+import java.util.UUID
+
+internal object ReviewHistoryBackupCheck {
+    fun run(context: Context) {
+        val name = "review-export-" + UUID.randomUUID()
+        val root = context.noBackupFilesDir
+        val dir = File(root,"$name-archive")
+        val store = ReviewCheckpointStore(context,name,ReviewCheckpointStore.ArchiveBudget(sessions=1))
+        val revision = "a".repeat(40)
+        val item = ReviewBank.Activity("rev-0001","Sintética",listOf("aula101"),
+            listOf("arquitetura"),"arquitetura",listOf("Objetivo"),"teste",1,
+            "quiz","Escolha",emptyList(),"Referência","Explicação",2,
+            listOf(ReviewBank.Option("a","A"),ReviewBank.Option("b","B")),"b")
+        val items = listOf(item)
+        val purpose = ReviewSession.Purpose.RECOVERY
+        fun export(): Pair<ByteArray,ReviewHistoryBackup.Receipt> {
+            val out = ByteArrayOutputStream()
+            val receipt = store.exportTo(out)
+            val bytes = out.toByteArray()
+            check(ReviewHistoryBackup.verify(ByteArrayInputStream(bytes)) == receipt)
+            return bytes to receipt
+        }
+        try {
+            check(export().second.archived == 0 && !export().second.hasActive)
+            val first = ReviewCoordinator.start(store,revision,items,purpose)
+            check(first.apply(ReviewCoordinator.Action.Draft("a")) == ReviewCoordinator.Outcome.SAVED)
+            check(first.apply(ReviewCoordinator.Action.Submit) == ReviewCoordinator.Outcome.SAVED)
+            check(first.apply(ReviewCoordinator.Action.Retry) == ReviewCoordinator.Outcome.SAVED)
+            check(first.apply(ReviewCoordinator.Action.Draft("b")) == ReviewCoordinator.Outcome.SAVED)
+            check(first.apply(ReviewCoordinator.Action.Submit) == ReviewCoordinator.Outcome.SAVED)
+            check(first.apply(ReviewCoordinator.Action.Finish) == ReviewCoordinator.Outcome.SAVED)
+            val saved = requireNotNull(store.load())
+            check(store.capacity().canArchiveActive)
+            check(dir.mkdirs())
+            File(dir,saved.sessionId).writeBytes(ReviewCheckpointCodec.encode(saved))
+            check(export().second.let { it.archived == 0 && it.hasActive })
+            check(store.capacity().canArchiveActive)
+            check(first.archive() == ReviewCoordinator.Outcome.SAVED)
+            val second = ReviewCoordinator.start(store,revision,items,purpose)
+            check(second.apply(ReviewCoordinator.Action.Finish) == ReviewCoordinator.Outcome.SAVED)
+            val pending = requireNotNull(store.load())
+            check(!store.capacity().canArchiveActive && store.capacity().activeFinished)
+            check(second.archive() == ReviewCoordinator.Outcome.ARCHIVE_FULL)
+            val (bytes,receipt) = export()
+            check(receipt.archived == 1 && receipt.hasActive)
+            check(export().first.contentEquals(bytes))
+            check(store.load() == pending && store.loadArchived(saved.sessionId) == saved)
+            for (bad in listOf(bytes.copyOf(bytes.size-1),bytes+byteArrayOf(0),
+                bytes.copyOf().also { it[30]=(it[30].toInt() xor 1).toByte() })) {
+                check(runCatching { ReviewHistoryBackup.verify(ByteArrayInputStream(bad)) }.isFailure)
+            }
+            val damaged = File(dir,saved.sessionId)
+            damaged.writeBytes(byteArrayOf(1,2,3))
+            check(runCatching { export() }.isFailure)
+            check(store.load() == pending && damaged.readBytes().contentEquals(byteArrayOf(1,2,3)))
+            android.util.Log.i("PythotecaProbe","REVIEW_HISTORY_BACKUP_OK")
+        } finally {
+            AtomicFile(File(root,name)).delete()
+            dir.deleteRecursively()
+        }
+    }
+}
