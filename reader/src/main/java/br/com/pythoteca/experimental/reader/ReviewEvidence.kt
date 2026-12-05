@@ -17,11 +17,13 @@ internal object ReviewEvidence {
         val assisted: Int = 0,
         val lastPresentedAt: Long = 0,
         val lastAnsweredAt: Long = 0,
-        val unknownDateCount: Int = 0
+        val unknownDateCount: Int = 0,
+        val priorErrors: Int = 0
     ) {
         val correct: Int get() = independentCorrect + assistedCorrect
         val incorrect: Int get() = independentIncorrect + assistedIncorrect
         val answered: Int get() = correct + incorrect + selfReviewed
+        val confirmedAttempts: Int get() = answered + priorErrors
     }
     data class Snapshot(val publicationRevision: String, val profiles: Map<Key, Profile>) {
         fun profile(activityId: String, purpose: ReviewSession.Purpose): Profile =
@@ -56,6 +58,7 @@ internal object ReviewEvidence {
                     lastPresentedAt = maxOf(old.lastPresentedAt,entry.finishedAt),
                     lastAnsweredAt = if (result == ReviewController.Result.UNANSWERED) old.lastAnsweredAt
                         else maxOf(old.lastAnsweredAt,entry.finishedAt),
+                    priorErrors = old.priorErrors + observation.priorErrorCount,
                     unknownDateCount = old.unknownDateCount + if (entry.finishedAt == 0L) 1 else 0
                 )
             }

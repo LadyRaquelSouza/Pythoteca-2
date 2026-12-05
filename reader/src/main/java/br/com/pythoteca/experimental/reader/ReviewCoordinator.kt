@@ -35,6 +35,7 @@ internal class ReviewCoordinator private constructor(
         data object Hint: Action
         data object Solution: Action
         data object Submit: Action
+        data object Retry: Action
         data object SelfReview: Action
         data object Finish: Action
     }
@@ -54,6 +55,7 @@ internal class ReviewCoordinator private constructor(
             Action.Hint -> candidate.nextHint() != null
             Action.Solution -> candidate.revealSolution() != null
             Action.Submit -> candidate.submit()
+            Action.Retry -> candidate.retry()
             Action.SelfReview -> candidate.selfReview()
             Action.Finish -> if (candidate.finished) false else { candidate.finish(); true }
         }

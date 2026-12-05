@@ -33,6 +33,9 @@ internal object ReviewCheckpointCodec {
         require(c.responses.size == s.activityIds.size && c.position in s.activityIds.indices)
         c.responses.forEach {
             require(it.draft.length <= 65536 && it.hintsShown in 0..32)
+            require(it.priorErrors.size <= ReviewController.MAX_PRIOR_ERRORS)
+            require(it.priorErrors.isEmpty() || it.result != ReviewController.Result.SELF_REVIEWED)
+            require(it.priorErrors.all { a -> a.optionId.isNotBlank() && a.optionId.length <= 128 && a.hintsShown in 0..32 })
         }
     }
     private fun DataOutputStream.text(s: String) {
@@ -63,7 +66,8 @@ internal object ReviewCheckpointCodec {
         val c = saved.checkpoint
         DataOutputStream(buffer).use { out ->
             out.write(magic)
-            out.writeInt(2)
+            val version = if (c.responses.any { it.priorErrors.isNotEmpty() }) 3 else 2
+            out.writeInt(version)
             out.writeLong(saved.createdAt)
             out.writeLong(saved.finishedAt)
             out.text(saved.sessionId)
@@ -80,6 +84,14 @@ internal object ReviewCheckpointCodec {
                 out.text(response.result.name)
                 out.writeInt(response.hintsShown)
                 out.writeBoolean(response.solutionSeen)
+                if (version == 3) {
+                    out.writeInt(response.priorErrors.size)
+                    response.priorErrors.forEach { attempt ->
+                        out.text(attempt.optionId)
+                        out.writeInt(attempt.hintsShown)
+                        out.writeBoolean(attempt.solutionSeen)
+                    }
+                }
                 require(buffer.size() <= MAX_BYTES - 32)
             }
         }
@@ -96,9 +108,9 @@ internal object ReviewCheckpointCodec {
             input.readFully(header)
             require(header.contentEquals(magic))
             val version = input.readInt()
-            require(version in 1..2)
-            val createdAt = if (version == 2) input.readLong() else 0L
-            val finishedAt = if (version == 2) input.readLong() else 0L
+            require(version in 1..3)
+            val createdAt = if (version >= 2) input.readLong() else 0L
+            val finishedAt = if (version >= 2) input.readLong() else 0L
             val id = input.text(36)
             val revision = input.text(40)
             val digest = input.text(64)
@@ -111,8 +123,16 @@ internal object ReviewCheckpointCodec {
             val responses = ArrayList<ReviewController.Response>(count)
             repeat(count) {
                 ids.add(input.text(16))
-                responses.add(ReviewController.Response(input.text(262144),
-                    ReviewController.Result.valueOf(input.text(32)), input.readInt(), input.flag()))
+                val response = ReviewController.Response(input.text(262144),
+                    ReviewController.Result.valueOf(input.text(32)), input.readInt(), input.flag())
+                val attempts = if (version == 3) {
+                    val n = input.readInt()
+                    require(n in 0..ReviewController.MAX_PRIOR_ERRORS)
+                    java.util.List.copyOf(List(n) {
+                        ReviewController.FailedAttempt(input.text(512), input.readInt(), input.flag())
+                    })
+                } else emptyList()
+                responses.add(response.copy(priorErrors = attempts))
             }
             require(input.available() == 0)
             Saved(id, revision, ids.toList(), ReviewController.Checkpoint(
@@ -168,6 +188,13 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
                 current.activityIds == next.activityIds && current.checkpoint.contentDigest == next.checkpoint.contentDigest &&
                 current.checkpoint.purpose == next.checkpoint.purpose && current.createdAt == next.createdAt)
             require(!current.checkpoint.finished || current == next)
+            current.checkpoint.responses.zip(next.checkpoint.responses).forEach { (old,new) ->
+                require(new.priorErrors.take(old.priorErrors.size) == old.priorErrors)
+                if (new.priorErrors.size != old.priorErrors.size) {
+                    require(old.result == ReviewController.Result.INCORRECT && new.result == ReviewController.Result.UNANSWERED &&
+                        new.priorErrors == old.priorErrors + ReviewController.FailedAttempt(old.draft,old.hintsShown,old.solutionSeen))
+                }
+            }
         }
         val stream = file.startWrite()
         try {
