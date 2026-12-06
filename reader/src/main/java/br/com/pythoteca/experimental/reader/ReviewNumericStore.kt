@@ -96,16 +96,20 @@ internal object ReviewNumericCodec {
 }
 
 /** Experimental single active numeric slot. Process-local lock; worker thread only.
- * No deletion or archival until a durable history contract exists.
+ * Completed resolutions are copied and verified before releasing the active slot.
  */
-internal class ReviewNumericStore(context: Context, name: String = "review-numeric-active-v1") {
+internal class ReviewNumericStore(context: Context, name: String = "review-numeric-active-v1",
+    private val archiveLimit: Int = 1000, private val archiveBytes: Long = 64L*1024*1024) {
     private val file: AtomicFile
+    private val archiveDir: File
     init {
         require(name.matches(Regex("[a-z0-9-]{1,64}")))
+        require(archiveLimit in 1..1000 && archiveBytes in 1..64L*1024*1024)
         file = AtomicFile(File(context.applicationContext.noBackupFilesDir,name))
+        archiveDir = File(file.baseFile.parentFile,"$name-archive")
     }
-    private fun read(): ReviewNumericCodec.Saved? {
-        val base = file.baseFile
+    private fun read(target: AtomicFile = file): ReviewNumericCodec.Saved? {
+        val base = target.baseFile
         val bak = File(base.path+".bak")
         val pending = File(base.path+".new")
         val noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -117,7 +121,7 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
         require(listOf(base,bak,pending).all {
             !exists(it) || java.nio.file.Files.isRegularFile(it.toPath(),noFollow)
         })
-        return file.openRead().use { ReviewNumericCodec.decode(it.readNBytes(ReviewNumericCodec.MAX_BYTES+1)) }
+        return target.openRead().use { ReviewNumericCodec.decode(it.readNBytes(ReviewNumericCodec.MAX_BYTES+1)) }
     }
     fun load(): ReviewNumericCodec.Saved? = synchronized(lock) { read() }
 
@@ -162,18 +166,110 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
         write(next)
         Update(next,submission)
     }
-    private fun write(saved: ReviewNumericCodec.Saved) {
+    private fun write(saved: ReviewNumericCodec.Saved, target: AtomicFile = file) {
         val bytes = ReviewNumericCodec.encode(saved)
-        val stream = file.startWrite()
+        val stream = target.startWrite()
         try {
             stream.write(bytes)
             stream.fd.sync()
-            file.finishWrite(stream)
+            target.finishWrite(stream)
         } catch (e: Exception) {
-            file.failWrite(stream)
+            target.failWrite(stream)
             throw e
         }
-        check(read() == saved) { "Numeric checkpoint readback failed" }
+        check(read(target) == saved) { "Numeric checkpoint readback failed" }
     }
+    private fun exists(f: File): Boolean = java.nio.file.Files.exists(f.toPath(),
+        java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+    private fun archived(id: String): ReviewNumericCodec.Saved? {
+        require(UUID.fromString(id).toString() == id)
+        if (!exists(archiveDir)) return null
+        require(java.nio.file.Files.isDirectory(archiveDir.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        return read(AtomicFile(File(archiveDir,id)))?.also {
+            require(it.sessionId == id && it.attempt.finished)
+        }
+    }
+
+    private data class Inventory(val ids: Set<String>,val bytes: Long)
+    private fun inventory(): Inventory {
+        if (!exists(archiveDir)) return Inventory(emptySet(),0)
+        require(java.nio.file.Files.isDirectory(archiveDir.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        val ids = sortedSetOf<String>()
+        var bytes = 0L
+        var count = 0
+        java.nio.file.Files.newDirectoryStream(archiveDir.toPath()).use { entries ->
+            for (entry in entries) {
+                require(++count <= 3000)
+                val name = entry.fileName.toString()
+                val id = name.removeSuffix(".bak").removeSuffix(".new")
+                require(UUID.fromString(id).toString() == id && name in setOf(id,"$id.bak","$id.new"))
+                require(java.nio.file.Files.isRegularFile(entry,java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                ids.add(id)
+                bytes = Math.addExact(bytes,java.nio.file.Files.size(entry))
+            }
+        }
+        return Inventory(ids,bytes)
+    }
+
+    enum class ArchiveOutcome { SAVED, REJECTED, FULL }
+    /** An interrupted copy leaves the active slot intact. Exact duplicates are
+     * safe to retry, even when the archive budget has subsequently been reached.
+     */
+    fun archive(expected: ReviewNumericCodec.Saved): ArchiveOutcome = synchronized(lock) {
+        require(expected.attempt.finished)
+        val current = read()
+        if (current != null && current != expected) return@synchronized ArchiveOutcome.REJECTED
+        val existing = archived(expected.sessionId)
+        if (existing != null) {
+            require(existing == expected) { "Numeric archive identity conflict" }
+        } else {
+            if (current == null) return@synchronized ArchiveOutcome.REJECTED
+            val usage = inventory()
+            val bytes = ReviewNumericCodec.encode(expected).size.toLong()
+            if (usage.ids.size >= archiveLimit || bytes > archiveBytes-usage.bytes)
+                return@synchronized ArchiveOutcome.FULL
+            check(archiveDir.isDirectory || archiveDir.mkdir())
+            write(expected,AtomicFile(File(archiveDir,expected.sessionId)))
+        }
+        check(archived(expected.sessionId) == expected)
+        if (current != null) file.delete()
+        check(read() == null && archived(expected.sessionId) == expected)
+        ArchiveOutcome.SAVED
+    }
+
+    /** Private evidence projection: no answers, notes, or references. */
+    data class Evidence(val sessionId: String,val questionId: String,
+        val status: ReviewNumericAttempt.Status,val confirmedErrors: Int)
+    data class SolvedEntry(val sessionId: String,val resolution: ReviewNumericAttempt.Solved)
+
+    private fun scan(consume: (ReviewNumericCodec.Saved) -> Unit) {
+        val usage = inventory()
+        require(usage.ids.size <= archiveLimit && usage.bytes <= archiveBytes)
+        for (id in usage.ids) consume(requireNotNull(archived(id)))
+    }
+
+    fun evidence(): List<Evidence> = synchronized(lock) {
+        val entries = ArrayList<Evidence>()
+        scan { saved ->
+            val a = saved.attempt
+            entries.add(Evidence(saved.sessionId,a.spec.id,a.status,
+                a.priorErrors.size + if (a.status == ReviewNumericAttempt.Status.INCORRECT) 1 else 0))
+        }
+        java.util.List.copyOf(entries)
+    }
+
+    /** List only confirmed correct resolutions. Notes are loaded on demand. */
+    fun solvedIds(): List<String> = synchronized(lock) {
+        val ids = ArrayList<String>()
+        scan { if (it.attempt.status == ReviewNumericAttempt.Status.CORRECT) ids.add(it.sessionId) }
+        java.util.List.copyOf(ids)
+    }
+
+    fun consult(sessionId: String): SolvedEntry? = synchronized(lock) {
+        val saved = archived(sessionId) ?: return@synchronized null
+        ReviewNumericAttempt.restore(saved.attempt).solved()?.let { SolvedEntry(sessionId,it) }
+    }
+
     companion object { private val lock = Any() }
 }
