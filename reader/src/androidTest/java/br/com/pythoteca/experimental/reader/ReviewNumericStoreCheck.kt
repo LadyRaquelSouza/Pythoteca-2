@@ -9,7 +9,8 @@ internal object ReviewNumericStoreCheck {
     fun run(context: Context) {
         val name = "numeric-check-"+UUID.randomUUID()
         val file = File(context.noBackupFilesDir,name)
-        val store = ReviewNumericStore(context,name)
+        val archive = File(file.parentFile,"$name-archive")
+        val store = ReviewNumericStore(context,name,archiveLimit=3)
         val spec = ReviewNumeric.Spec(1,ReviewNumeric.Family(10,2),42)
         try {
             val initial = requireNotNull(store.start(spec))
@@ -39,11 +40,48 @@ internal object ReviewNumericStoreCheck {
             check(runCatching { ReviewNumericCodec.decode(bytes+byteArrayOf(0)) }.isFailure)
             check(runCatching { ReviewNumericCodec.decode(bytes.copyOf(bytes.size-1)) }.isFailure)
             check(runCatching { ReviewNumericCodec.encode(final.copy(attempt=final.attempt.copy(answer="0"))) }.isFailure)
+            check(store.solvedIds().isEmpty())
+            check(archive.mkdir())
+            // Simulate copy committed before active slot deletion.
+            File(archive,final.sessionId).writeBytes(bytes)
+            check(store.archive(final) == ReviewNumericStore.ArchiveOutcome.SAVED)
+            check(store.archive(final) == ReviewNumericStore.ArchiveOutcome.SAVED)
+            check(reopened.load() == null)
+            check(reopened.solvedIds() == listOf(final.sessionId))
+            val consultation = requireNotNull(reopened.consult(final.sessionId))
+            check(consultation.resolution.submittedAnswer == "00101010")
+            check(consultation.resolution.notes == "32 + 8 + 2")
+            check(consultation.resolution.reference == "101010")
+            val omitted = requireNotNull(store.start(spec))
+            val omittedDraft = requireNotNull(store.apply(omitted,ReviewNumericStore.Action.Notes("rascunho"))).saved
+            val omittedFinal = requireNotNull(store.apply(omittedDraft,ReviewNumericStore.Action.Finish)).saved
+            check(store.archive(omittedFinal) == ReviewNumericStore.ArchiveOutcome.SAVED)
+            val wrongStart = requireNotNull(store.start(spec))
+            val wrongDraft = requireNotNull(store.apply(wrongStart,ReviewNumericStore.Action.Answer("0"))).saved
+            val wrongSubmit = requireNotNull(store.apply(wrongDraft,ReviewNumericStore.Action.Submit)).saved
+            val wrongFinal = requireNotNull(store.apply(wrongSubmit,ReviewNumericStore.Action.Finish)).saved
+            check(store.archive(wrongFinal) == ReviewNumericStore.ArchiveOutcome.SAVED)
+            check(reopened.consult(omittedFinal.sessionId) == null && reopened.consult(wrongFinal.sessionId) == null)
+            check(reopened.solvedIds() == listOf(final.sessionId))
+            check(reopened.evidence().size == 3)
+            check(reopened.evidence().single { it.sessionId == final.sessionId }.confirmedErrors == 1)
+            check(reopened.evidence().single { it.sessionId == wrongFinal.sessionId }.confirmedErrors == 1)
+            val next = requireNotNull(store.start(spec))
+            val nextFinal = requireNotNull(store.apply(next,ReviewNumericStore.Action.Finish)).saved
+            check(store.archive(nextFinal) == ReviewNumericStore.ArchiveOutcome.FULL)
+            check(store.load() == nextFinal)
+            check(store.archive(final) == ReviewNumericStore.ArchiveOutcome.REJECTED)
+            check(reopened.consult(final.sessionId) == consultation)
+            val damaged = File(archive,wrongFinal.sessionId)
+            damaged.writeBytes(byteArrayOf(1,2,3))
+            check(runCatching { reopened.evidence() }.isFailure)
+            check(runCatching { reopened.solvedIds() }.isFailure)
+            check(store.load() == nextFinal)
             file.writeBytes(byteArrayOf(1,2,3))
             check(runCatching { reopened.load() }.isFailure)
             check(runCatching { reopened.start(spec) }.isFailure)
             check(file.readBytes().contentEquals(byteArrayOf(1,2,3)))
             android.util.Log.i("PythotecaProbe","REVIEW_NUMERIC_STORE_OK")
-        } finally { AtomicFile(file).delete() }
+        } finally { AtomicFile(file).delete(); archive.deleteRecursively() }
     }
 }
