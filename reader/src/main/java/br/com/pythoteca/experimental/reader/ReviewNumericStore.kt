@@ -143,6 +143,7 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
     sealed interface Action {
         data class Answer(val value: String): Action
         data class Notes(val value: String): Action
+        data class Draft(val answer: String,val notes: String): Action
         data object Submit: Action
         data object Retry: Action
         data object Finish: Action
@@ -160,6 +161,7 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
         val accepted = when (action) {
             is Action.Answer -> attempt.answer(action.value)
             is Action.Notes -> attempt.notes(action.value)
+            is Action.Draft -> attempt.answer(action.answer) && attempt.notes(action.notes)
             Action.Submit -> {
                 submission = attempt.submit()
                 submission != ReviewNumericAttempt.Submission.REJECTED
