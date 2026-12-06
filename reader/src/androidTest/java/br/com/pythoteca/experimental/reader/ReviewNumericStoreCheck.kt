@@ -166,7 +166,12 @@ internal object ReviewNumericStoreCheck {
                 check(roundtrip.toByteArray().contentEquals(backupBytes))
                 check(!reopenedCopy.restoreFrom(backupBytes.inputStream()))
                 check(reopenedCopy.archive(nextFinal) == ReviewNumericStore.ArchiveOutcome.SAVED)
-                check(copy.start(spec) != null)
+                val request = ReviewNumericRounds.Request(spec.family,6,19L,ReviewNumericRounds.Mode.REPEAT)
+                check(copy.startRound(request,setOf(spec.id)).status == ReviewNumericStore.StartStatus.EXHAUSTED)
+                val selected = copy.startRound(request)
+                check(selected.status == ReviewNumericStore.StartStatus.STARTED && selected.saved?.attempt?.spec == spec)
+                check(reopenedCopy.startRound(request).status == ReviewNumericStore.StartStatus.OCCUPIED)
+                check(reopenedCopy.load() == selected.saved)
             } finally { copyRoot.deleteRecursively() }
             check(store.load() == nextFinal && store.consult(final.sessionId) == consultation)
             val damaged = File(archive,wrongFinal.sessionId)
