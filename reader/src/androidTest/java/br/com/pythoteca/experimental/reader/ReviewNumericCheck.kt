@@ -96,6 +96,24 @@ internal object ReviewNumericCheck {
             ReviewNumericRounds.Request(roundFamily,2,17L,ReviewNumericRounds.Mode.FRESH),
             history+history.first()) }.isFailure)
         android.util.Log.i("PythotecaProbe","REVIEW_NUMERIC_ROUNDS_OK")
+        val allowed = setOf(roundFamily)
+        fun recommend(entries: List<ReviewNumericStore.Evidence>) =
+            requireNotNull(ReviewNumericAdaptive.recommend(entries,17L,allowed))
+        check(recommend(emptyList()).request.bits == 4)
+        val clean = (0..3).map { evidence(it,ReviewNumericAttempt.Status.CORRECT,0) }
+        check(recommend(clean.take(3)).request.bits == 4)
+        check(recommend(clean).request.bits == 8)
+        check(recommend(List(4) { evidence(0,ReviewNumericAttempt.Status.CORRECT,0) }).request.bits == 4)
+        val unresolvedHigh = evidence(256,ReviewNumericAttempt.Status.INCORRECT,1)
+        val recovering = recommend(clean+unresolvedHigh)
+        check(recovering.request.bits == 12 && recovering.request.mode == ReviewNumericRounds.Mode.RECOVERY)
+        check(recovering.eligible == 1)
+        check(recommend(clean+unresolvedHigh+evidence(256,ReviewNumericAttempt.Status.CORRECT,1)).request.bits == 8)
+        val blocked = recommend(clean+evidence(4,ReviewNumericAttempt.Status.EDITING,1))
+        check(blocked.request.bits == 4 && blocked.reason == ReviewNumericAdaptive.Reason.UNRESOLVED_ERRORS)
+        check(recommend(clean) == recommend(clean.reversed()))
+        check(recommend(clean).eligible == ReviewNumericRounds.select(recommend(clean).request,clean).eligible)
+        android.util.Log.i("PythotecaProbe","REVIEW_NUMERIC_ADAPTIVE_OK")
         android.util.Log.i("PythotecaProbe","REVIEW_NUMERIC_OK")
     }
 }
