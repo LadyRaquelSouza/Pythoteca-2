@@ -22,6 +22,7 @@ internal class ReviewNumericCoordinator(private val store: ReviewNumericStore) {
         data object Next: Action
         data class Answer(val value: String): Action
         data class Notes(val value: String): Action
+        data class Draft(val answer: String,val notes: String): Action
         data object Submit: Action
         data object Retry: Action
         data object Finish: Action
@@ -107,6 +108,7 @@ internal class ReviewNumericCoordinator(private val store: ReviewNumericStore) {
                     val operation = when (action) {
                         is Action.Answer -> ReviewNumericStore.Action.Answer(action.value)
                         is Action.Notes -> ReviewNumericStore.Action.Notes(action.value)
+                        is Action.Draft -> ReviewNumericStore.Action.Draft(action.answer,action.notes)
                         Action.Submit -> ReviewNumericStore.Action.Submit
                         Action.Retry -> ReviewNumericStore.Action.Retry
                         Action.Finish -> ReviewNumericStore.Action.Finish
