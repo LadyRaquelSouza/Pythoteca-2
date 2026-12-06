@@ -98,6 +98,8 @@ internal object ReviewNumericBackup {
             else -> throw IllegalArgumentException("Invalid active flag")
         }
         val seen = HashSet<String>()
+        val identities = HashMap<String,ReviewNumeric.Spec>()
+        var activeRecord: ReviewNumericCodec.Saved? = null
         var previous: String? = null
         var total = 0L
         repeat(count + if (active) 1 else 0) { index ->
@@ -109,6 +111,8 @@ internal object ReviewNumericBackup {
             input.readFully(bytes)
             val saved = ReviewNumericCodec.decode(bytes)
             require(seen.add(saved.sessionId))
+            identities[saved.sessionId] = saved.attempt.spec
+            if (index >= count) activeRecord = saved
             require(index >= count || saved.attempt.finished)
             if (index < count) {
                 require(previous == null || previous!! < saved.sessionId)
