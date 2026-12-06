@@ -337,6 +337,24 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
         java.util.List.copyOf(entries)
     }
 
+    /** Select and start under the shared lock, never treating an unreadable
+     * history as an empty one. Exclusions for repeat cycles are caller supplied.
+     */
+    enum class StartStatus { STARTED, OCCUPIED, EXHAUSTED, FULL }
+    data class RoundStart(val status: StartStatus,val saved: ReviewNumericCodec.Saved? = null)
+    fun startRound(request: ReviewNumericRounds.Request,usedInRound: Set<String> = emptySet()): RoundStart =
+        synchronized(lock) {
+            require(request.count == 1)
+            if (read() != null) return@synchronized RoundStart(StartStatus.OCCUPIED)
+            val usage = inventory()
+            if (usage.ids.size >= archiveLimit || usage.bytes >= archiveBytes)
+                return@synchronized RoundStart(StartStatus.FULL)
+            val selection = ReviewNumericRounds.select(request,evidence(),usedInRound)
+            val next = selection.specs.firstOrNull()
+                ?: return@synchronized RoundStart(StartStatus.EXHAUSTED)
+            RoundStart(StartStatus.STARTED,requireNotNull(start(next)))
+        }
+
     /** List only confirmed correct resolutions. Notes are loaded on demand. */
     fun solvedIds(): List<String> = synchronized(lock) {
         val ids = ArrayList<String>()

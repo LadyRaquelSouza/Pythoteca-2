@@ -71,6 +71,31 @@ internal object ReviewNumericCheck {
         check(bounded.answer("0") && bounded.submit() == ReviewNumericAttempt.Submission.INCORRECT)
         check(!bounded.retry() && bounded.solved() == null)
         android.util.Log.i("PythotecaProbe","REVIEW_NUMERIC_ATTEMPT_OK")
+        val roundFamily = ReviewNumeric.Family(10,2)
+        fun id(value: Int) = ReviewNumeric.Spec(1,roundFamily,value).id
+        fun evidence(value: Int,status: ReviewNumericAttempt.Status,errors: Int) =
+            ReviewNumericStore.Evidence(java.util.UUID.randomUUID().toString(),id(value),status,errors)
+        val history = listOf(evidence(0,ReviewNumericAttempt.Status.CORRECT,1),
+            evidence(1,ReviewNumericAttempt.Status.INCORRECT,1),
+            evidence(2,ReviewNumericAttempt.Status.EDITING,0),
+            evidence(3,ReviewNumericAttempt.Status.EDITING,2),
+            evidence(3,ReviewNumericAttempt.Status.CORRECT,0))
+        fun select(mode: ReviewNumericRounds.Mode, used: Set<String> = emptySet(),count: Int = 50) =
+            ReviewNumericRounds.select(ReviewNumericRounds.Request(roundFamily,2,17L,mode,count),history,used)
+        val fresh = select(ReviewNumericRounds.Mode.FRESH)
+        check(fresh.specs.map { it.value } == listOf(2) && fresh.eligible == 1 && fresh.short)
+        val repeat = select(ReviewNumericRounds.Mode.REPEAT)
+        check(repeat.specs.map { it.value }.toSet() == setOf(0,1,3))
+        val recovery = select(ReviewNumericRounds.Mode.RECOVERY)
+        check(recovery.specs.map { it.value } == listOf(1))
+        check(select(ReviewNumericRounds.Mode.RECOVERY,setOf(id(1))).exhausted)
+        val partial = select(ReviewNumericRounds.Mode.REPEAT,setOf(id(0)),1)
+        check(partial.remaining == 2 && partial.specs.size == 1 && !partial.short)
+        check(partial == select(ReviewNumericRounds.Mode.REPEAT,setOf(id(0)),1))
+        check(runCatching { ReviewNumericRounds.select(
+            ReviewNumericRounds.Request(roundFamily,2,17L,ReviewNumericRounds.Mode.FRESH),
+            history+history.first()) }.isFailure)
+        android.util.Log.i("PythotecaProbe","REVIEW_NUMERIC_ROUNDS_OK")
         android.util.Log.i("PythotecaProbe","REVIEW_NUMERIC_OK")
     }
 }
