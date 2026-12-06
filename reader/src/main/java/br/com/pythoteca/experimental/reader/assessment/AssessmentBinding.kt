@@ -34,7 +34,7 @@ internal object AssessmentBinding {
                 identity.rubricRevision == rubricRevision && identity.purpose == purpose
     }
 
-    private fun responseDigest(value: String): String {
+    internal fun responseDigest(value: String): String {
         require(value.isNotBlank() && value.length <= 16384 && '\u0000' !in value)
         val bytes = Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(value))
@@ -58,7 +58,7 @@ internal object AssessmentBinding {
         val index = saved.activityIds.indexOf(activityId)
         require(index >= 0 && selected[index].format() == "text")
         val response = c.responses[index]
-        require(response.result == ReviewController.Result.UNANSWERED &&
+        require(response.result == ReviewController.Result.UNANSWERED && response.assessmentEvidence == null &&
             response.hintsShown == 0 && !response.solutionSeen && response.priorErrors.isEmpty())
         val purpose = when (c.purpose) {
             ReviewSession.Purpose.RECOVERY -> AssessmentUsage.Purpose.RECOVERY

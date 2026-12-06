@@ -50,6 +50,7 @@ internal object AssessmentAcademicCommitCheck {
         check(restored.response().result == ReviewController.Result.UNANSWERED)
         check(!restored.canConsult() && restored.revealSolution() == null && restored.feedback() == null)
         check(ReviewCheckpointCodec.decode(ReviewCheckpointCodec.encode(saved)) == saved)
+        AssessmentEvidenceCheck.run()
         println("ASSESSMENT_ACADEMIC_COMMIT_OK")
     }
 }
