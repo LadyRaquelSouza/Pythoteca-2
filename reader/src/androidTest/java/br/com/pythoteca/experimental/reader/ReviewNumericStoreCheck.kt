@@ -200,7 +200,37 @@ internal object ReviewNumericStoreCheck {
                 check(!rounds.closeRound(round.id))
                 // Simulate interruption after reservation but before active checkpoint creation.
                 AtomicFile(roundBase).delete()
+                val reservationBackup = java.io.ByteArrayOutputStream()
+                val reservationReceipt = reopenedRounds.exportTo(reservationBackup)
+                check(!reservationReceipt.hasActive && reservationReceipt.round == persisted)
+                val restoredName = roundName+"-copy"
+                val restoredRoot = File(roundBase.parentFile,"$restoredName-restored")
+                try {
+                    val restoredRound = ReviewNumericStore(context,restoredName)
+                    check(restoredRound.restoreFrom(reservationBackup.toByteArray().inputStream()))
+                    check(restoredRound.roundState() == persisted)
+                    check(restoredRound.nextInRound(round.id).saved == first)
+                } finally { restoredRoot.deleteRecursively() }
                 check(reopenedRounds.nextInRound(round.id).saved == first)
+                val activeBackup = java.io.ByteArrayOutputStream()
+                val activeReceipt = rounds.exportTo(activeBackup)
+                check(activeReceipt.hasActive && activeReceipt.round == persisted)
+                val pairName = "round-"+UUID.randomUUID()
+                val pairRoot = File(roundBase.parentFile,"review-pair-$pairName")
+                try {
+                    val combined = java.io.ByteArrayOutputStream()
+                    val receipt = ReviewIntegratedBackup.export(combined,context.noBackupFilesDir,
+                        ReviewCheckpointStore(context,roundName+"-conv"),rounds)
+                    check(receipt.numeric == activeReceipt)
+                    check(ReviewIntegratedBackup.restorePair(context,pairName,combined.toByteArray().inputStream()) == receipt)
+                    val pair = requireNotNull(ReviewIntegratedBackup.openPair(context,pairName))
+                    check(pair.numeric.roundState() == persisted && pair.numeric.load() == first)
+                    val repeated = java.io.ByteArrayOutputStream()
+                    check(ReviewIntegratedBackup.export(repeated,context.noBackupFilesDir,pair.conventional,pair.numeric) == receipt)
+                    check(repeated.toByteArray().contentEquals(combined.toByteArray()))
+                } finally { pairRoot.deleteRecursively() }
+                check(runCatching { ReviewNumericBackup.write(java.io.ByteArrayOutputStream(),0,
+                    first.copy(sessionId=UUID.randomUUID().toString()),persisted) { error("No archive") } }.isFailure)
                 val firstDone = requireNotNull(rounds.apply(first,ReviewNumericStore.Action.Finish)).saved
                 check(rounds.archive(firstDone) == ReviewNumericStore.ArchiveOutcome.SAVED)
                 val second = requireNotNull(reopenedRounds.nextInRound(round.id).saved)
@@ -210,7 +240,10 @@ internal object ReviewNumericStoreCheck {
                 check(reopenedRounds.nextInRound(round.id).status == ReviewNumericStore.StartStatus.EXHAUSTED)
                 check(rounds.roundState()?.exhausted == true)
                 check(rounds.nextInRound(round.id).status == ReviewNumericStore.StartStatus.EXHAUSTED)
-                check(runCatching { rounds.exportTo(java.io.ByteArrayOutputStream()) }.isFailure)
+                val exhaustedBackup = java.io.ByteArrayOutputStream()
+                val exhaustedReceipt = rounds.exportTo(exhaustedBackup)
+                check(exhaustedReceipt.round == rounds.roundState())
+                check(ReviewNumericBackup.verify(exhaustedBackup.toByteArray().inputStream()) == exhaustedReceipt)
                 check(rounds.beginRound(request) == null)
                 val encoded = ReviewNumericRoundState.encode(requireNotNull(rounds.roundState()))
                 check(ReviewNumericRoundState.decode(encoded) == rounds.roundState())
