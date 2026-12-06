@@ -183,6 +183,47 @@ internal object ReviewNumericStoreCheck {
             check(runCatching { reopened.load() }.isFailure)
             check(runCatching { reopened.start(spec) }.isFailure)
             check(file.readBytes().contentEquals(byteArrayOf(1,2,3)))
+            val roundName = "round-check-"+UUID.randomUUID()
+            val roundBase = File(context.noBackupFilesDir,roundName)
+            val roundFile = File(roundBase.path+"-round")
+            val rounds = ReviewNumericStore(context,roundName)
+            val reopenedRounds = ReviewNumericStore(context,roundName)
+            try {
+                val request = ReviewNumericRounds.Request(spec.family,1,19L,ReviewNumericRounds.Mode.FRESH)
+                val round = requireNotNull(rounds.beginRound(request))
+                check(rounds.beginRound(request) == null && rounds.start(spec) == null)
+                val first = requireNotNull(rounds.nextInRound(round.id).saved)
+                val persisted = requireNotNull(reopenedRounds.roundState())
+                check(persisted.used == setOf(first.attempt.spec.value))
+                check(persisted.pending?.sessionId == first.sessionId)
+                check(reopenedRounds.nextInRound(round.id).status == ReviewNumericStore.StartStatus.OCCUPIED)
+                check(!rounds.closeRound(round.id))
+                // Simulate interruption after reservation but before active checkpoint creation.
+                AtomicFile(roundBase).delete()
+                check(reopenedRounds.nextInRound(round.id).saved == first)
+                val firstDone = requireNotNull(rounds.apply(first,ReviewNumericStore.Action.Finish)).saved
+                check(rounds.archive(firstDone) == ReviewNumericStore.ArchiveOutcome.SAVED)
+                val second = requireNotNull(reopenedRounds.nextInRound(round.id).saved)
+                check(second.attempt.spec.value != first.attempt.spec.value)
+                val secondDone = requireNotNull(rounds.apply(second,ReviewNumericStore.Action.Finish)).saved
+                check(rounds.archive(secondDone) == ReviewNumericStore.ArchiveOutcome.SAVED)
+                check(reopenedRounds.nextInRound(round.id).status == ReviewNumericStore.StartStatus.EXHAUSTED)
+                check(rounds.roundState()?.exhausted == true)
+                check(rounds.nextInRound(round.id).status == ReviewNumericStore.StartStatus.EXHAUSTED)
+                check(runCatching { rounds.exportTo(java.io.ByteArrayOutputStream()) }.isFailure)
+                check(rounds.beginRound(request) == null)
+                val encoded = ReviewNumericRoundState.encode(requireNotNull(rounds.roundState()))
+                check(ReviewNumericRoundState.decode(encoded) == rounds.roundState())
+                check(runCatching { ReviewNumericRoundState.decode(encoded.copyOf(encoded.size-1)) }.isFailure)
+                check(rounds.closeRound(round.id))
+                check(rounds.roundState() == null && rounds.evidence().size == 2)
+                check(rounds.beginRound(request)?.id != round.id)
+            } finally {
+                AtomicFile(roundBase).delete()
+                AtomicFile(roundFile).delete()
+                File(roundBase.path+"-archive").deleteRecursively()
+            }
+            android.util.Log.i("PythotecaProbe","REVIEW_NUMERIC_DURABLE_ROUND_OK")
             android.util.Log.i("PythotecaProbe","REVIEW_NUMERIC_STORE_OK")
         } finally { AtomicFile(file).delete(); archive.deleteRecursively() }
     }
