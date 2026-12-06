@@ -1,6 +1,9 @@
 package br.com.pythoteca.experimental.reader.assessment
 
 import br.com.pythoteca.experimental.reader.ReviewCheckpointStore
+import br.com.pythoteca.experimental.reader.ReviewCheckpointCodec
+import br.com.pythoteca.experimental.reader.ReviewController
+import br.com.pythoteca.experimental.reader.ReviewSession
 import br.com.pythoteca.experimental.reader.catalog.ReviewBank
 import java.util.UUID
 
@@ -12,7 +15,7 @@ internal class AssessmentPendingCoordinator(
     private val checkpoints: ReviewCheckpointStore,
     private val pending: AssessmentPendingStore
 ) {
-    enum class Status { EMPTY, CURRENT, INTERRUPTED, CANCELLED, INVALIDATED, REJECTED, RELOAD_REQUIRED }
+    enum class Status { EMPTY, CURRENT, INTERRUPTED, CANCELLED, COMPLETED, INVALIDATED, CONFLICT, REJECTED, RELOAD_REQUIRED }
     data class Outcome(val status: Status, val record: AssessmentPendingStore.Record? = null)
     private var ready = false
     private var uncertain = false
@@ -25,17 +28,61 @@ internal class AssessmentPendingCoordinator(
         }
     }
 
-    private fun matches(record: AssessmentPendingStore.Record, revision: String,
-                        items: List<ReviewBank.Activity>, rubricRevision: Int): Boolean {
-        val saved = checkpoints.load() ?: return false
-        return AssessmentBinding.matches(record.key, saved, revision, items, rubricRevision)
+    private enum class EvidenceMatch { ABSENT, EXACT, CONFLICT }
+
+    /** Match the durable evidence against the original binding, not against a
+     * fresh draft or a model callback. No inference from the verdict itself.
+     */
+    private fun evidenceMatch(record: AssessmentPendingStore.Record,
+                              saved: ReviewCheckpointCodec.Saved?, revision: String,
+                              items: List<ReviewBank.Activity>): EvidenceMatch {
+        if (saved == null) return EvidenceMatch.ABSENT
+        val key = record.key
+        if (saved.sessionId != key.sessionId.toString()) return EvidenceMatch.ABSENT
+        val index = saved.activityIds.indexOf(key.activityId)
+        val related = saved.checkpoint.responses.withIndex().filter { (_, response) ->
+            response.assessmentEvidence?.let { e ->
+                e.attemptId == key.attemptId || e.requestId == record.requestId
+            } == true
+        }
+        if (related.isEmpty()) {
+            return if (index >= 0 && saved.checkpoint.responses[index].assessmentEvidence != null)
+                EvidenceMatch.CONFLICT else EvidenceMatch.ABSENT
+        }
+        if (related.size != 1 || related.single().index != index ||
+            saved.publicationRevision != key.publicationRevision || revision != key.publicationRevision ||
+            saved.activityIds != items.map { it.id() } ||
+            saved.checkpoint.activityDigests.getOrNull(index) != key.activityDigest)
+            return EvidenceMatch.CONFLICT
+        ReviewController.restore(items, saved.checkpoint)
+        val purpose = when (saved.checkpoint.purpose) {
+            ReviewSession.Purpose.RECOVERY -> AssessmentUsage.Purpose.RECOVERY
+            ReviewSession.Purpose.DIAGNOSTIC -> AssessmentUsage.Purpose.DIAGNOSTIC
+        }
+        val evidence = requireNotNull(related.single().value.assessmentEvidence)
+        return if (purpose == key.purpose && evidence.attemptId == key.attemptId &&
+            evidence.requestId == record.requestId && evidence.generation == record.generation &&
+            evidence.rubricRevision == key.rubricRevision && evidence.responseDigest == key.responseDigest)
+            EvidenceMatch.EXACT else EvidenceMatch.CONFLICT
     }
 
     private fun classify(record: AssessmentPendingStore.Record, revision: String,
                          items: List<ReviewBank.Activity>, rubricRevision: Int): Outcome {
         if (record.phase == AssessmentPendingStore.Phase.CANCELLED)
             return Outcome(Status.CANCELLED, record)
-        if (!matches(record, revision, items, rubricRevision)) {
+        val saved = checkpoints.load()
+        when (evidenceMatch(record, saved, revision, items)) {
+            EvidenceMatch.EXACT -> {
+                if (record.phase !in setOf(AssessmentPendingStore.Phase.IN_FLIGHT,
+                        AssessmentPendingStore.Phase.INTERRUPTED, AssessmentPendingStore.Phase.COMPLETED))
+                    return Outcome(Status.CONFLICT, record)
+                return Outcome(Status.COMPLETED, checkNotNull(pending.complete(record)))
+            }
+            EvidenceMatch.CONFLICT -> return Outcome(Status.CONFLICT, record)
+            EvidenceMatch.ABSENT -> if (record.phase == AssessmentPendingStore.Phase.COMPLETED)
+                return Outcome(Status.CONFLICT, record)
+        }
+        if (saved == null || !AssessmentBinding.matches(record.key, saved, revision, items, rubricRevision)) {
             val cancelled = checkNotNull(pending.cancel(record))
             return Outcome(Status.INVALIDATED, cancelled)
         }

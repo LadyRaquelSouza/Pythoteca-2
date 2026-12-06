@@ -6,6 +6,7 @@ import br.com.pythoteca.experimental.reader.assessment.AssessmentBinding as B
 import br.com.pythoteca.experimental.reader.assessment.AssessmentContract as A
 import br.com.pythoteca.experimental.reader.assessment.AssessmentEvidenceWriter as W
 import br.com.pythoteca.experimental.reader.assessment.AssessmentPendingStore as S
+import br.com.pythoteca.experimental.reader.assessment.AssessmentPendingCoordinator
 import br.com.pythoteca.experimental.reader.catalog.ReviewBank
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -53,6 +54,21 @@ internal object AssessmentEvidenceWriterCheck {
             val reopened = W(ReviewCheckpointStore(isolated), S(isolated))
             check(reopened.commit(candidate, revision, items, 1) == W.Outcome.ALREADY_SAVED) { "ASSESSMENT_EVIDENCE_WRITER: check 11" }
             check(store.load() == saved) { "ASSESSMENT_EVIDENCE_WRITER: check 12" }
+            // Recover the exact committed evidence before considering any new issuance.
+            val owner = AssessmentPendingCoordinator(ReviewCheckpointStore(isolated), S(isolated))
+            val completion = owner.recover(revision, items, 1)
+            check(completion.status == AssessmentPendingCoordinator.Status.COMPLETED)
+            val completed = requireNotNull(completion.record)
+            check(completed.phase == S.Phase.COMPLETED && !completed.accepts(id))
+            check(pending.cancel(completed) == null)
+            check(pending.issue(completed, key.identity(UUID(0, 8), 2)) == null)
+            check(S.Codec.decode(S.Codec.encode(completed)) == completed)
+            check(owner.inspect(revision, items, 1).record == completed)
+            check(owner.inspectCallback(id, revision, items, 1).status ==
+                AssessmentPendingCoordinator.Status.REJECTED)
+            check(AssessmentPendingCoordinator(ReviewCheckpointStore(isolated), S(isolated))
+                .recover(revision, items, 1).record == completed)
+            check(store.load() == saved)
             val restored = ReviewController.restore(items, saved.checkpoint)
             check(!restored.canConsult() && restored.revealSolution() == null) { "ASSESSMENT_EVIDENCE_WRITER: check 13" }
             val backup = ByteArrayOutputStream()
@@ -76,7 +92,14 @@ internal object AssessmentEvidenceWriterCheck {
             } == archiveReceipt) { "ASSESSMENT_EVIDENCE_WRITER: archived receipt mismatch" }
             check(archivedRecords == 1) { "ASSESSMENT_EVIDENCE_WRITER: archived record count" }
             // Corrupt the checkpoint: do not overwrite or issue a judgment.
-            File(dir, "review-active-v1").writeBytes(byteArrayOf(1))
+            // Missing evidence under a completed slot is a conflict, never permission
+            // to resend. Simulate a stale restored snapshot without changing live APIs.
+            val checkpointFile = File(dir, "review-active-v1")
+            checkpointFile.writeBytes(ReviewCheckpointCodec.encode(before))
+            check(AssessmentPendingCoordinator(ReviewCheckpointStore(isolated), S(isolated))
+                .recover(revision, items, 1).status == AssessmentPendingCoordinator.Status.CONFLICT)
+            check(pending.load() == completed && store.load() == before)
+            checkpointFile.writeBytes(byteArrayOf(1))
             check(reopened.commit(candidate, revision, items, 1) == W.Outcome.RELOAD_REQUIRED) { "ASSESSMENT_EVIDENCE_WRITER: check 14" }
             check(reopened.commit(candidate, revision, items, 1) == W.Outcome.RELOAD_REQUIRED) { "ASSESSMENT_EVIDENCE_WRITER: check 15" }
             println("ASSESSMENT_EVIDENCE_WRITER_OK")

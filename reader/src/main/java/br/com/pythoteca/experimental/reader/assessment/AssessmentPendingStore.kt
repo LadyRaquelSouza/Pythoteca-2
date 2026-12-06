@@ -15,14 +15,14 @@ import java.util.UUID
 internal class AssessmentPendingStore(context: Context) {
     private val file = AtomicFile(File(context.applicationContext.noBackupFilesDir,
         "assessment-pending-v1"))
-    enum class Phase { PENDING, IN_FLIGHT, INTERRUPTED, CANCELLED }
+    enum class Phase { PENDING, IN_FLIGHT, INTERRUPTED, CANCELLED, COMPLETED }
     data class Record(val key: AssessmentBinding.Key, val version: Long = 0,
                       val phase: Phase = Phase.PENDING, val generation: Long = 0,
                       val requestId: UUID? = null) {
         init {
             require(version >= 0 && generation in 0..8 && version >= generation)
             require((generation == 0L) == (requestId == null))
-            require(phase != Phase.IN_FLIGHT && phase != Phase.INTERRUPTED || generation > 0)
+            require(phase !in setOf(Phase.IN_FLIGHT, Phase.INTERRUPTED, Phase.COMPLETED) || generation > 0)
             require(phase != Phase.PENDING || generation == 0L)
         }
         fun accepts(identity: AssessmentUsage.EvaluationIdentity): Boolean =
@@ -140,9 +140,21 @@ internal class AssessmentPendingStore(context: Context) {
 
     fun cancel(expected: Record): Record? = synchronized(lock) {
         val current = read() ?: return@synchronized null
-        if (current != expected || current.phase == Phase.CANCELLED ||
+        if (current != expected || current.phase in setOf(Phase.CANCELLED, Phase.COMPLETED) ||
             current.version == Long.MAX_VALUE) return@synchronized null
         write(current.copy(version = current.version + 1, phase = Phase.CANCELLED))
+    }
+
+    /** Only the serialized coordinator may call this after verifying the
+     * committed checkpoint. This records completion of evidence, not correctness.
+     */
+    fun complete(expected: Record): Record? = synchronized(lock) {
+        val current = read() ?: return@synchronized null
+        if (current != expected) return@synchronized null
+        if (current.phase == Phase.COMPLETED) return@synchronized current
+        if (current.phase !in setOf(Phase.IN_FLIGHT, Phase.INTERRUPTED) ||
+            current.version == Long.MAX_VALUE) return@synchronized null
+        write(current.copy(version = current.version + 1, phase = Phase.COMPLETED))
     }
 
     companion object { private val lock = Any() }
