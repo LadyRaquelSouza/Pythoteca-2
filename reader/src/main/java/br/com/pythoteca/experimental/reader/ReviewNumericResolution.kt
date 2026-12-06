@@ -45,8 +45,9 @@ internal fun ReviewNumericResolution(worker: ReviewNumericWorker, onClose: () ->
         LaunchedEffect(state.generation,state.busy) {
             if (!state.busy && ready) {
                 if (pending.isNotEmpty()) {
-                    if (pending == "answer" && exercise.answer == answer) baseAnswer = answer
-                    else if (pending == "notes" && exercise.notes == notes) baseNotes = notes
+                    if (exercise.answer == answer && exercise.notes == notes) {
+                        baseAnswer = answer; baseNotes = notes
+                    }
                     else rejected = true
                     pending = ""
                 }
@@ -103,14 +104,10 @@ internal fun ReviewNumericResolution(worker: ReviewNumericWorker, onClose: () ->
         if (state.outcome == ReviewNumericCoordinator.Outcome.FULL)
             Text("Histórico cheio. A resolução permanece preservada.")
         Button(enabled = editable && dirty,onClick = {
-            val field = if (notes != exercise.notes) "notes" else "answer"
-            val action = if (field == "notes") ReviewNumericCoordinator.Action.Notes(notes)
-                else ReviewNumericCoordinator.Action.Answer(answer)
-            pending = field
+            val action = ReviewNumericCoordinator.Action.Draft(answer,notes)
+            pending = "draft"
             if (!worker.apply(state,action)) { pending = ""; rejected = true }
         }) { Text("Salvar rascunho") }
-        if (editable && dirty && notes != exercise.notes && answer != exercise.answer)
-            Text("Salve novamente se ainda houver alterações na resposta.")
         when (exercise.status) {
             ReviewNumericAttempt.Status.EDITING -> Button(enabled = editable && !blocked && answer.isNotBlank(),
                 onClick = { dispatch(ReviewNumericCoordinator.Action.Submit) }) { Text("Conferir resposta") }
