@@ -37,6 +37,7 @@ internal object AssessmentContractCheck {
         AssessmentWireCheck.run()
         AssessmentExchangeCheck.run()
         AssessmentBodyCheck.run()
+        AssessmentBindingCheck.run()
         println("ASSESSMENT_CONTRACT_OK")
     }
 }
