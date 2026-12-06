@@ -102,6 +102,44 @@ internal object ReviewNumericStoreCheck {
                     { it.write(backupBytes) },{ it.write(backupBytes) }) }.isFailure)
                 check(store.load() == nextFinal && store.consult(final.sessionId) == consultation)
             } finally { extracted.deleteRecursively() }
+            val pairName = "test-"+UUID.randomUUID()
+            val pairRoot = File(root,"review-pair-$pairName")
+            val convName = name+"-pop"
+            val populated = ReviewCheckpointStore(context,convName)
+            val item = br.com.pythoteca.experimental.reader.catalog.ReviewBank.Activity(
+                "rev-0001","Sintética",listOf("aula101"),listOf("arquitetura"),"arquitetura",
+                listOf("Objetivo"),"teste",1,"quiz","Escolha",emptyList(),"Referência","Explicação",
+                2,listOf(br.com.pythoteca.experimental.reader.catalog.ReviewBank.Option("a","A"),
+                    br.com.pythoteca.experimental.reader.catalog.ReviewBank.Option("b","B")),"b")
+            try {
+                ReviewCoordinator.start(populated,"a".repeat(40),listOf(item),ReviewSession.Purpose.RECOVERY)
+                val original = requireNotNull(populated.load())
+                val combined = java.io.ByteArrayOutputStream()
+                val combinedReceipt = ReviewIntegratedBackup.export(combined,root,populated,store)
+                val combinedBytes = combined.toByteArray()
+                check(combinedReceipt.conventional.local.hasActive)
+                check(ReviewIntegratedBackup.openPair(context,pairName) == null)
+                check(runCatching { ReviewIntegratedBackup.restorePair(context,pairName,
+                    combinedBytes.copyOf(combinedBytes.size-1).inputStream()) }.isFailure)
+                check(!pairRoot.exists())
+                check(ReviewIntegratedBackup.restorePair(context,pairName,combinedBytes.inputStream()) == combinedReceipt)
+                val pair = requireNotNull(ReviewIntegratedBackup.openPair(context,pairName))
+                check(pair.conventional.load() == original && pair.numeric.load() == nextFinal)
+                check(pair.numeric.consult(final.sessionId) == consultation)
+                val reexport = java.io.ByteArrayOutputStream()
+                check(ReviewIntegratedBackup.export(reexport,root,pair.conventional,pair.numeric) == combinedReceipt)
+                check(reexport.toByteArray().contentEquals(combinedBytes))
+                check(ReviewIntegratedBackup.restorePair(context,pairName,combinedBytes.inputStream()) == null)
+                check(pair.numeric.archive(nextFinal) == ReviewNumericStore.ArchiveOutcome.SAVED)
+                check(pair.numeric.start(spec) != null)
+                check(requireNotNull(ReviewIntegratedBackup.openPair(context,pairName)).numeric.load() != null)
+                check(populated.load() == original && store.load() == nextFinal)
+                check(File(pairRoot,"numeric-restored").deleteRecursively())
+                check(runCatching { ReviewIntegratedBackup.openPair(context,pairName) }.isFailure)
+            } finally {
+                pairRoot.deleteRecursively()
+                AtomicFile(File(root,convName)).delete()
+            }
             val copyName = name+"-copy"
             val copyRoot = File(file.parentFile,"$copyName-restored")
             val copy = ReviewNumericStore(context,copyName)

@@ -99,7 +99,8 @@ internal object ReviewNumericCodec {
  * Completed resolutions are copied and verified before releasing the active slot.
  */
 internal class ReviewNumericStore(context: Context, name: String = "review-numeric-active-v1",
-    private val archiveLimit: Int = 1000, private val archiveBytes: Long = 64L*1024*1024) {
+    private val archiveLimit: Int = 1000, private val archiveBytes: Long = 64L*1024*1024,
+    private val storageRoot: File? = null) {
     private val legacyFile: File
     private val legacyArchive: File
     private val restoredRoot: File
@@ -108,7 +109,7 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
     init {
         require(name.matches(Regex("[a-z0-9-]{1,64}")))
         require(archiveLimit in 1..1000 && archiveBytes in 1..64L*1024*1024)
-        val root = context.applicationContext.noBackupFilesDir
+        val root = storageRoot ?: context.applicationContext.noBackupFilesDir
         legacyFile = File(root,name)
         legacyArchive = File(root,"$name-archive")
         restoredRoot = File(root,"$name-restored")
@@ -348,5 +349,5 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
         ReviewNumericAttempt.restore(saved.attempt).solved()?.let { SolvedEntry(sessionId,it) }
     }
 
-    companion object { private val lock = Any() }
+    companion object { private val lock = ReviewIntegratedBackup.storageLock }
 }
