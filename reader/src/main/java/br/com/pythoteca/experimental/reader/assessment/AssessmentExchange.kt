@@ -68,6 +68,20 @@ internal class AssessmentExchange(
     fun response(ticket: AssessmentRoute.Ticket, now: Long, bytes: ByteArray): Event =
         accept(ticket, now) { AssessmentWire.decodeResponse(bytes) }
 
+    /** Body reading happens outside this serialized owner. Completion time is
+     * supplied after the bounded read; stale and late bodies are never decoded.
+     */
+    fun received(ticket: AssessmentRoute.Ticket, now: Long,
+                 body: AssessmentBody.ReadResult): Event = accept(ticket, now) {
+        when (body) {
+            is AssessmentBody.ReadResult.Complete -> body.decode()
+            AssessmentBody.ReadResult.Rejected.INVALID_BODY -> AssessmentContract.Result.Technical(
+                AssessmentContract.Failure.INVALID_RESPONSE)
+            AssessmentBody.ReadResult.Rejected.IO_FAILURE -> AssessmentContract.Result.Technical(
+                AssessmentContract.Failure.IO_FAILURE)
+        }
+    }
+
     /** Technical failure must come from trusted local transport classification,
      * never from free text or a model's verdict. Cancellation and timeout have
      * their own transitions. SECURITY_REJECTED cannot trigger fallback.

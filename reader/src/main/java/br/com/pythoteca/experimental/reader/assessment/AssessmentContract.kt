@@ -4,7 +4,7 @@ package br.com.pythoteca.experimental.reader.assessment
 internal object AssessmentContract {
     enum class Verdict { CORRECT, PARTIAL, INCORRECT, INCONCLUSIVE }
     enum class Failure { QUOTA_EXHAUSTED, RATE_LIMITED, UNAVAILABLE, INVALID_CREDENTIAL,
-        BILLING_UNKNOWN, INVALID_RESPONSE, TIMEOUT, CANCELLED, SECURITY_REJECTED }
+        BILLING_UNKNOWN, INVALID_RESPONSE, TIMEOUT, CANCELLED, SECURITY_REJECTED, IO_FAILURE }
     enum class Price { VERIFIED_FREE, PAID, UNKNOWN }
     enum class Availability { AVAILABLE, QUOTA_EXHAUSTED, COOLDOWN, UNKNOWN }
     enum class Mode { MIXED, CONTEXTUAL }
