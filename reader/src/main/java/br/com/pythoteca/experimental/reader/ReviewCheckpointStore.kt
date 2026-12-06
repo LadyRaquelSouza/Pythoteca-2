@@ -161,7 +161,7 @@ internal object ReviewCheckpointCodec {
  * No public API, backup integration or production caller yet.
  */
 internal class ReviewCheckpointStore(context: Context, name: String = "review-active-v1",
-    private val budget: ArchiveBudget = ArchiveBudget()) {
+    private val budget: ArchiveBudget = ArchiveBudget(), private val storageRoot: File? = null) {
     data class ArchiveBudget(val sessions: Int = 1000, val bytes: Long = 64L * 1024 * 1024) {
         init { require(sessions in 1..1000 && bytes in 1..64L*1024*1024) }
     }
@@ -183,7 +183,7 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
 
     init {
         require(name.matches(Regex("[a-z0-9-]{1,64}")))
-        val root = context.applicationContext.noBackupFilesDir
+        val root = storageRoot ?: context.applicationContext.noBackupFilesDir
         legacyFile = File(root,name)
         legacyArchive = File(root,"$name-archive")
         restoredRoot = File(root,"$name-restored")
@@ -659,5 +659,5 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         return saved
     }
 
-    companion object { private val lock = Any() }
+    companion object { private val lock = ReviewIntegratedBackup.storageLock }
 }
