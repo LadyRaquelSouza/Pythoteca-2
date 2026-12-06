@@ -15,7 +15,7 @@ internal object ReviewIntegratedBackup {
     internal val storageLock = Any()
     private val magic = "PYTHRVI1".toByteArray(Charsets.US_ASCII)
     private const val CONVENTIONAL_LIMIT = 9L*(80L*1024*1024+4160)+256
-    private const val NUMERIC_LIMIT = 66L*1024*1024+4160
+    private const val NUMERIC_LIMIT = 66L*1024*1024+4160+ReviewNumericRoundState.MAX_BYTES+4
     private val tags = listOf("conventional","numeric")
     data class Receipt(val conventional: ReviewBackupSet.Receipt,
                        val numeric: ReviewNumericBackup.Receipt,val sha256: String)

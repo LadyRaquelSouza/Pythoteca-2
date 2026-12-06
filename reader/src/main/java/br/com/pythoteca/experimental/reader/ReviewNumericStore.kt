@@ -208,7 +208,7 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
 
     /** Complete numeric namespace, including interrupted archive duplicates only once. */
     fun exportTo(destination: OutputStream): ReviewNumericBackup.Receipt = synchronized(lock) {
-        require(readRound() == null) { "Backup format does not yet include durable round state" }
+        val round = readRound()
         val usage = inventory()
         require(usage.ids.size <= 1000 && usage.bytes <= 64L*1024*1024)
         val active = read()
@@ -218,7 +218,7 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
             if (id == active?.sessionId) require(saved == active)
         }
         val selected = ids.filter { it != active?.sessionId }
-        ReviewNumericBackup.write(destination,selected.size,active) { index ->
+        ReviewNumericBackup.write(destination,selected.size,active,round) { index ->
             requireNotNull(archived(selected[index]))
         }
     }
@@ -243,13 +243,21 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
                 check(target.createNewFile())
                 FileOutputStream(target).use { out -> out.write(bytes); out.fd.sync() }
             }
+            receipt.round?.let { round ->
+                FileOutputStream(File(transaction,"round")).use { out ->
+                    out.write(ReviewNumericRoundState.encode(round)); out.fd.sync()
+                }
+            }
             val archived = requireNotNull(archive.listFiles()).sortedBy { it.name }
             val active = read(AtomicFile(File(transaction,"active")))
             val sink = object : OutputStream() {
                 override fun write(b: Int) {}
                 override fun write(b: ByteArray,off: Int,len: Int) {}
             }
-            val checked = ReviewNumericBackup.write(sink,archived.size,active) { index ->
+            val checked = ReviewNumericBackup.write(sink,archived.size,active,
+                File(transaction,"round").takeIf { it.exists() }?.let {
+                    ReviewNumericRoundState.decode(it.readBytes())
+                }) { index ->
                 requireNotNull(read(AtomicFile(archived[index]))).also {
                     require(it.sessionId == archived[index].name && it.attempt.finished)
                 }
