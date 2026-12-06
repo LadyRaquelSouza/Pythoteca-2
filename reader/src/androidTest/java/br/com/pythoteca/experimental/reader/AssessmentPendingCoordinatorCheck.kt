@@ -56,6 +56,7 @@ internal object AssessmentPendingCoordinatorCheck {
             check(reopened.inspect(revision, items, 1).status == C.Status.RELOAD_REQUIRED)
             check(reopened.inspect(revision, items, 1).status == C.Status.RELOAD_REQUIRED)
             check(academic.load() == changed)
+            AssessmentAcademicCommitCheck.run()
             println("ASSESSMENT_PENDING_COORDINATOR_OK")
         } finally {
             check(dir.deleteRecursively())
