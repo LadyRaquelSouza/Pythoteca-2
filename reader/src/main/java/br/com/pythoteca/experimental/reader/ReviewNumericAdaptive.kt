@@ -27,26 +27,34 @@ internal object ReviewNumericAdaptive {
         }
         val candidates = ArrayList<Recommendation>()
         for (family in families.filter { it in allowed }) {
-            fun profile(value: Int) = profiles[ReviewNumeric.Spec(ReviewNumeric.VERSION,family,value).id] ?: Profile()
+            val prefix = "numeric-v${ReviewNumeric.VERSION}-${family.sourceBase}-${family.targetBase}-0-"
+            val values = profiles.mapNotNull { (id,p) ->
+                if (!id.startsWith(prefix)) null else {
+                    val value = id.removePrefix(prefix).toIntOrNull()
+                    if (value != null && value in 0..ReviewNumeric.MAX_VALUE && id == prefix+value)
+                        value to p else null
+                }
+            }.toMap()
             var chosen = bands.first()
             for (bits in bands.dropLast(1)) {
                 val lower = if (bits == bands.first()) 0 else 1 shl (bits-4)
                 val range = lower until (1 shl bits)
-                val clean = range.count { profile(it).clean }
-                val unresolved = range.count { profile(it).let { p -> p.errors && !p.correct } }
+                val clean = values.count { (v,p) -> v in range && p.clean }
+                val unresolved = values.count { (v,p) -> v in range && p.errors && !p.correct }
                 if (clean < 4 || unresolved > 0) break
                 chosen = bits+4
             }
             // Any unresolved question even above the recommended practice band
             // remains eligible for targeted recovery at its smallest enclosing band.
             val recoveryBand = bands.firstOrNull { bits ->
-                (0 until (1 shl bits)).any { profile(it).let { p -> p.errors && !p.correct } }
+                values.any { (v,p) -> v < (1 shl bits) && p.errors && !p.correct }
             }
             val bits = recoveryBand ?: chosen
             val range = 0 until (1 shl bits)
-            val correct = range.count { profile(it).correct }
-            val unresolved = range.count { profile(it).let { p -> p.errors && !p.correct } }
-            val fresh = range.count { profile(it).let { p -> !p.correct && !p.errors } }
+            val correct = values.count { (v,p) -> v in range && p.correct }
+            val unresolved = values.count { (v,p) -> v in range && p.errors && !p.correct }
+            val answered = values.count { (v,p) -> v in range && (p.correct || p.errors) }
+            val fresh = (1 shl bits)-answered
             val mode = when {
                 unresolved > 0 -> ReviewNumericRounds.Mode.RECOVERY
                 fresh > 0 -> ReviewNumericRounds.Mode.FRESH
@@ -61,7 +69,7 @@ internal object ReviewNumericAdaptive {
             val eligible = when (mode) {
                 ReviewNumericRounds.Mode.RECOVERY -> unresolved
                 ReviewNumericRounds.Mode.FRESH -> fresh
-                ReviewNumericRounds.Mode.REPEAT -> range.count { profile(it).let { p -> p.correct || p.errors } }
+                ReviewNumericRounds.Mode.REPEAT -> answered
             }
             if (eligible > 0) candidates.add(Recommendation(
                 ReviewNumericRounds.Request(family,bits,seed,mode),reason,correct,unresolved,eligible))
@@ -70,7 +78,7 @@ internal object ReviewNumericAdaptive {
             .thenByDescending { it.unresolved }
             .thenBy { it.reason == Reason.REVIEW }
             .thenBy { it.distinctCorrect }
-            .thenBy { Math.floorMod(it.request.family.sourceBase.toLong()+seed,11L) }
+            .thenBy { Math.floorMod(it.request.family.sourceBase.toLong()+Math.floorMod(seed,11L),11L) }
             .thenBy { it.request.family.sourceBase }).firstOrNull()
     }
 }
