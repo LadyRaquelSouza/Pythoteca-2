@@ -1,6 +1,8 @@
 package br.com.pythoteca.experimental.reader
 
 import br.com.pythoteca.experimental.reader.catalog.ReviewBank
+import br.com.pythoteca.experimental.reader.assessment.AssessmentEvidence
+import br.com.pythoteca.experimental.reader.assessment.AssessmentBinding
 
 /** In-memory, UI-thread confined session. Caller must supply validated selected activities.
  * No persistence, mastery inference, execution or publication authentication.
@@ -15,7 +17,8 @@ internal class ReviewController(
         val result: Result = Result.UNANSWERED,
         val hintsShown: Int = 0,
         val solutionSeen: Boolean = false,
-        val priorErrors: List<FailedAttempt> = emptyList()
+        val priorErrors: List<FailedAttempt> = emptyList(),
+        val assessmentEvidence: AssessmentEvidence? = null
     )
     data class FailedAttempt(val optionId: String, val hintsShown: Int, val solutionSeen: Boolean)
     data class Summary(
@@ -56,7 +59,7 @@ internal class ReviewController(
     fun draft(value: String): Boolean {
         val item = items[position]
         val old = response()
-        if (finished || old.result != Result.UNANSWERED || value.length > 65536) return false
+        if (finished || old.result != Result.UNANSWERED || old.assessmentEvidence != null || value.length > 65536) return false
         if (item.format() == "quiz" && value.isNotEmpty() && item.options().none { it.id() == value }) return false
         responses[position] = old.copy(draft = value)
         return true
@@ -166,6 +169,12 @@ internal class ReviewController(
                         item.options().any { it.id() == attempt.optionId } &&
                         attempt.hintsShown in 0..item.hints().size
                 })
+                response.assessmentEvidence?.let { e ->
+                    require(item.format() == "text" && response.result == Result.UNANSWERED &&
+                        response.hintsShown == 0 && !response.solutionSeen && response.priorErrors.isEmpty())
+                    require(saved.activityDigests.size == result.size &&
+                        AssessmentBinding.responseDigest(response.draft) == e.responseDigest)
+                }
                 if (item.format() == "quiz") {
                     require(response.draft.isEmpty() || item.options().any { it.id() == response.draft })
                     require(when (response.result) {

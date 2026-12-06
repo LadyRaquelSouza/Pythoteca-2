@@ -1,6 +1,9 @@
 package br.com.pythoteca.experimental.reader
 
 import android.content.Context
+import br.com.pythoteca.experimental.reader.assessment.AssessmentEvidence
+import br.com.pythoteca.experimental.reader.assessment.AssessmentBinding
+import br.com.pythoteca.experimental.reader.assessment.AssessmentContract
 import android.util.AtomicFile
 import java.io.*
 import java.nio.ByteBuffer
@@ -33,7 +36,16 @@ internal object ReviewCheckpointCodec {
         require(c.responses.size == s.activityIds.size && c.position in s.activityIds.indices)
         require(c.activityDigests.isEmpty() || (c.activityDigests.size == s.activityIds.size &&
             c.activityDigests.all { it.matches(Regex("[0-9a-f]{64}")) }))
+        val evidence = c.responses.mapNotNull { it.assessmentEvidence }
+        require(evidence.map { it.attemptId }.toSet().size == evidence.size)
+        require(evidence.map { it.requestId }.toSet().size == evidence.size)
+        if (evidence.isNotEmpty()) require(c.activityDigests.size == s.activityIds.size)
         c.responses.forEach {
+            it.assessmentEvidence?.let { e ->
+                require(it.result == ReviewController.Result.UNANSWERED && it.hintsShown == 0 &&
+                    !it.solutionSeen && it.priorErrors.isEmpty())
+                require(AssessmentBinding.responseDigest(it.draft) == e.responseDigest)
+            }
             require(it.draft.length <= 65536 && it.hintsShown in 0..32)
             require(it.priorErrors.size <= ReviewController.MAX_PRIOR_ERRORS)
             require(it.priorErrors.isEmpty() || it.result != ReviewController.Result.SELF_REVIEWED)
@@ -68,7 +80,7 @@ internal object ReviewCheckpointCodec {
         val c = saved.checkpoint
         DataOutputStream(buffer).use { out ->
             out.write(magic)
-            val version = if (c.activityDigests.isNotEmpty()) 4 else if (c.responses.any { it.priorErrors.isNotEmpty() }) 3 else 2
+            val version = if (c.responses.any { it.assessmentEvidence != null }) 5 else if (c.activityDigests.isNotEmpty()) 4 else if (c.responses.any { it.priorErrors.isNotEmpty() }) 3 else 2
             out.writeInt(version)
             out.writeLong(saved.createdAt)
             out.writeLong(saved.finishedAt)
@@ -82,7 +94,7 @@ internal object ReviewCheckpointCodec {
             saved.activityIds.forEachIndexed { i, id ->
                 val response = c.responses[i]
                 out.text(id)
-                if (version == 4) out.text(c.activityDigests[i])
+                if (version >= 4) out.text(c.activityDigests[i])
                 out.text(response.draft)
                 out.text(response.result.name)
                 out.writeInt(response.hintsShown)
@@ -93,6 +105,15 @@ internal object ReviewCheckpointCodec {
                         out.text(attempt.optionId)
                         out.writeInt(attempt.hintsShown)
                         out.writeBoolean(attempt.solutionSeen)
+                    }
+                }
+                if (version >= 5) {
+                    val evidence = response.assessmentEvidence
+                    out.writeBoolean(evidence != null)
+                    evidence?.let { e ->
+                        out.text(e.attemptId.toString()); out.text(e.requestId.toString())
+                        out.writeLong(e.generation); out.writeInt(e.rubricRevision)
+                        out.text(e.responseDigest); out.text(e.verdict.name)
                     }
                 }
                 require(buffer.size() <= MAX_BYTES - 32)
@@ -111,7 +132,7 @@ internal object ReviewCheckpointCodec {
             input.readFully(header)
             require(header.contentEquals(magic))
             val version = input.readInt()
-            require(version in 1..4)
+            require(version in 1..5)
             val createdAt = if (version >= 2) input.readLong() else 0L
             val finishedAt = if (version >= 2) input.readLong() else 0L
             val id = input.text(36)
@@ -127,7 +148,7 @@ internal object ReviewCheckpointCodec {
             val activityDigests = ArrayList<String>(count)
             repeat(count) {
                 ids.add(input.text(16))
-                if (version == 4) activityDigests.add(input.text(64))
+                if (version >= 4) activityDigests.add(input.text(64))
                 val response = ReviewController.Response(input.text(262144),
                     ReviewController.Result.valueOf(input.text(32)), input.readInt(), input.flag())
                 val attempts = if (version >= 3) {
@@ -137,9 +158,18 @@ internal object ReviewCheckpointCodec {
                         ReviewController.FailedAttempt(input.text(512), input.readInt(), input.flag())
                     })
                 } else emptyList()
-                responses.add(response.copy(priorErrors = attempts))
+                val evidence = if (version >= 5 && input.flag()) {
+                    fun uuid(): UUID {
+                        val raw = input.text(36)
+                        return UUID.fromString(raw).also { require(it.toString() == raw) }
+                    }
+                    AssessmentEvidence(uuid(), uuid(), input.readLong(), input.readInt(),
+                        input.text(64), AssessmentContract.Verdict.valueOf(input.text(32)))
+                } else null
+                responses.add(response.copy(priorErrors = attempts, assessmentEvidence = evidence))
             }
             require(input.available() == 0)
+            if (version == 5) require(responses.any { it.assessmentEvidence != null })
             Saved(id, revision, ids.toList(), ReviewController.Checkpoint(
                 1, digest, purpose, position, finished, responses.toList(), activityDigests.toList()), createdAt, finishedAt).also { validate(it) }
         }
@@ -352,6 +382,7 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
             require(current.checkpoint.activityDigests.isEmpty() || current.checkpoint.activityDigests == next.checkpoint.activityDigests)
             current.checkpoint.responses.zip(next.checkpoint.responses).forEach { (old,new) ->
                 require(new.priorErrors.take(old.priorErrors.size) == old.priorErrors)
+                if (old.assessmentEvidence != null) require(new == old) { "Experimental assessment evidence is frozen" }
                 if (new.priorErrors.size == old.priorErrors.size && old.result == ReviewController.Result.INCORRECT) {
                     require(new.result == old.result && new.draft == old.draft)
                 }
