@@ -190,7 +190,11 @@ internal object ReviewNumericStoreCheck {
             val reopenedRounds = ReviewNumericStore(context,roundName)
             try {
                 val request = ReviewNumericRounds.Request(spec.family,1,19L,ReviewNumericRounds.Mode.FRESH)
+                val suggested = requireNotNull(rounds.recommendRound(19L,setOf(spec.family)))
+                check(suggested.request.bits == 4 && suggested.eligible == 16)
                 val round = requireNotNull(rounds.beginRound(request))
+                check(rounds.recommendRound(19L,setOf(spec.family)) == null)
+                check(rounds.roundState() == round)
                 check(rounds.beginRound(request) == null && rounds.start(spec) == null)
                 val first = requireNotNull(rounds.nextInRound(round.id).saved)
                 val persisted = requireNotNull(reopenedRounds.roundState())
