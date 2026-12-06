@@ -1,5 +1,6 @@
 package br.com.pythoteca.experimental.reader
 
+import android.content.Context
 import java.io.*
 import java.nio.file.Files
 import java.security.DigestInputStream
@@ -11,6 +12,7 @@ import java.security.MessageDigest
  * Caller owns streams and must discard incomplete output on failure.
  */
 internal object ReviewIntegratedBackup {
+    internal val storageLock = Any()
     private val magic = "PYTHRVI1".toByteArray(Charsets.US_ASCII)
     private const val CONVENTIONAL_LIMIT = 9L*(80L*1024*1024+4160)+256
     private const val NUMERIC_LIMIT = 66L*1024*1024+4160
@@ -20,12 +22,12 @@ internal object ReviewIntegratedBackup {
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
     private fun limit(index: Int) = if (index == 0) CONVENTIONAL_LIMIT else NUMERIC_LIMIT
 
-    /** Caller coordinates mutation exclusion across both stores if a common instant is needed.
-     * Each store exports a consistent individual snapshot.
-     */
+    /** Both cooperating stores are frozen under the shared process-local lock. */
     fun export(destination: OutputStream,scratch: File,conventional: ReviewCheckpointStore,
                numeric: ReviewNumericStore): Receipt =
-        write(destination,scratch,{ conventional.exportSet(it) },{ numeric.exportTo(it) })
+        synchronized(storageLock) {
+            write(destination,scratch,{ conventional.exportSet(it) },{ numeric.exportTo(it) })
+        }
 
     internal fun write(destination: OutputStream,scratch: File,
                        conventional: (OutputStream)->Unit,numeric: (OutputStream)->Unit): Receipt {
@@ -97,6 +99,59 @@ internal object ReviewIntegratedBackup {
         val a = File(directory,tags[0]).inputStream().use { ReviewBackupSet.verify(it,directory) }
         val b = File(directory,tags[1]).inputStream().use { ReviewNumericBackup.verify(it) }
         return Receipt(a,b,hex(checksum))
+    }
+
+    /** A distinct, explicitly selected paired namespace. Not a migration of
+     * existing default stores. Publish both restored trees with one rename.
+     */
+    data class RestoredPair(val conventional: ReviewCheckpointStore,val numeric: ReviewNumericStore)
+    private fun pairRoot(context: Context,name: String): File {
+        require(name.matches(Regex("[a-z0-9-]{1,48}")))
+        return File(context.applicationContext.noBackupFilesDir,"review-pair-$name")
+    }
+    private fun exists(path: File) = Files.exists(path.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+    fun openPair(context: Context,name: String): RestoredPair? = synchronized(storageLock) {
+        val root = pairRoot(context,name)
+        if (!exists(root)) return@synchronized null
+        val noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
+        require(Files.isDirectory(root.toPath(),noFollow))
+        val layout = File(root,"layout")
+        require(Files.isRegularFile(layout.toPath(),noFollow) && layout.length() == 8L &&
+            layout.readText(Charsets.US_ASCII) == "PYTHRVI1")
+        require(listOf("conventional-restored","numeric-restored").all {
+            Files.isDirectory(File(root,it).toPath(),noFollow)
+        })
+        RestoredPair(ReviewCheckpointStore(context,"conventional",storageRoot=root),
+            ReviewNumericStore(context,"numeric",storageRoot=root))
+    }
+
+    fun restorePair(context: Context,name: String,source: InputStream): Receipt? = synchronized(storageLock) {
+        val target = pairRoot(context,name)
+        if (exists(target)) return@synchronized null
+        val scratch = Files.createTempDirectory(target.parentFile!!.toPath(),"review-pair-stage-").toFile()
+        try {
+            val parts = File(scratch,"parts").also { check(it.mkdir()) }
+            val receipt = extract(source,parts)
+            val tree = File(scratch,"tree").also { check(it.mkdir()) }
+            val conventional = ReviewCheckpointStore(context,"conventional",storageRoot=tree)
+            val numeric = ReviewNumericStore(context,"numeric",storageRoot=tree)
+            check(File(parts,"conventional").inputStream().use { conventional.restoreSet(it) })
+            check(File(parts,"numeric").inputStream().use { numeric.restoreFrom(it) })
+            val sink = object : OutputStream() {
+                override fun write(b: Int) {}
+                override fun write(b: ByteArray,off: Int,len: Int) {}
+            }
+            require(export(sink,scratch,conventional,numeric) == receipt)
+            FileOutputStream(File(tree,"layout")).use {
+                it.write("PYTHRVI1".toByteArray(Charsets.US_ASCII))
+                it.fd.sync()
+            }
+            check(!exists(target))
+            Files.move(tree.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            check(openPair(context,name) != null)
+            receipt
+        } finally { check(scratch.deleteRecursively()) }
     }
 
     fun verify(source: InputStream,scratch: File): Receipt {
