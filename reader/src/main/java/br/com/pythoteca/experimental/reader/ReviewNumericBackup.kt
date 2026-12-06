@@ -26,10 +26,15 @@ internal object ReviewNumericBackup {
         out.writeInt(archived)
         out.writeBoolean(active != null)
         val seen = HashSet<String>()
+        var previous: String? = null
         var total = 0L
         fun emit(saved: ReviewNumericCodec.Saved, archivedRecord: Boolean) {
             require(seen.add(saved.sessionId))
             require(!archivedRecord || saved.attempt.finished)
+            if (archivedRecord) {
+                require(previous == null || previous!! < saved.sessionId)
+                previous = saved.sessionId
+            }
             val bytes = ReviewNumericCodec.encode(saved)
             total += bytes.size
             require(total <= MAX_PAYLOAD)
