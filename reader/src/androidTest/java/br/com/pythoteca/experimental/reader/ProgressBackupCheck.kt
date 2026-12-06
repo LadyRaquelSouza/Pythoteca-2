@@ -8,6 +8,7 @@ object ProgressBackupCheck {
         ReviewSessionCheck.run()
         ReviewControllerCheck.run()
         AssessmentContractCheck.run()
+        AssessmentPendingStoreCheck.run(context)
         ReviewCheckpointStoreCheck.run(context)
         ReviewCoordinatorCheck.run(context)
         ReviewWorkerCheck.run(context)
