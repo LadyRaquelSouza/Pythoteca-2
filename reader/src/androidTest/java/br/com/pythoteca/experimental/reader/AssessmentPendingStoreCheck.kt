@@ -52,6 +52,7 @@ internal object AssessmentPendingStoreCheck {
             check(runCatching { store.load() }.isFailure)
             check(runCatching { store.create(key) }.isFailure)
             println("ASSESSMENT_PENDING_STORE_OK")
+            AssessmentPendingCoordinatorCheck.run(context)
         } finally {
             check(dir.deleteRecursively())
         }
