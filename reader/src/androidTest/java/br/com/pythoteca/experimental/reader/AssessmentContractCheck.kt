@@ -34,6 +34,7 @@ internal object AssessmentContractCheck {
         }
         AssessmentUsageCheck.run()
         AssessmentRouteCheck.run()
+        AssessmentWireCheck.run()
         println("ASSESSMENT_CONTRACT_OK")
     }
 }
