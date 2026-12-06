@@ -100,13 +100,18 @@ internal object ReviewNumericCodec {
  */
 internal class ReviewNumericStore(context: Context, name: String = "review-numeric-active-v1",
     private val archiveLimit: Int = 1000, private val archiveBytes: Long = 64L*1024*1024) {
-    private val file: AtomicFile
-    private val archiveDir: File
+    private val legacyFile: File
+    private val legacyArchive: File
+    private val restoredRoot: File
+    private val file: AtomicFile get() = AtomicFile(if (restored()) File(restoredRoot,"active") else legacyFile)
+    private val archiveDir: File get() = if (restored()) File(restoredRoot,"archive") else legacyArchive
     init {
         require(name.matches(Regex("[a-z0-9-]{1,64}")))
         require(archiveLimit in 1..1000 && archiveBytes in 1..64L*1024*1024)
-        file = AtomicFile(File(context.applicationContext.noBackupFilesDir,name))
-        archiveDir = File(file.baseFile.parentFile,"$name-archive")
+        val root = context.applicationContext.noBackupFilesDir
+        legacyFile = File(root,name)
+        legacyArchive = File(root,"$name-archive")
+        restoredRoot = File(root,"$name-restored")
     }
     private fun read(target: AtomicFile = file): ReviewNumericCodec.Saved? {
         val base = target.baseFile
@@ -181,6 +186,78 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
     }
     private fun exists(f: File): Boolean = java.nio.file.Files.exists(f.toPath(),
         java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
+    private fun legacyEmpty(): Boolean =
+        listOf(legacyFile,File(legacyFile.path+".bak"),File(legacyFile.path+".new")).none { exists(it) } &&
+            (!exists(legacyArchive) || (java.nio.file.Files.isDirectory(legacyArchive.toPath(),
+                java.nio.file.LinkOption.NOFOLLOW_LINKS) && legacyArchive.listFiles()?.isEmpty() == true))
+
+    private fun restored(): Boolean {
+        if (!exists(restoredRoot)) return false
+        require(java.nio.file.Files.isDirectory(restoredRoot.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        check(legacyEmpty()) { "Conflicting numeric storage roots" }
+        check(java.nio.file.Files.isDirectory(File(restoredRoot,"archive").toPath(),
+            java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        return true
+    }
+
+    /** Complete numeric namespace, including interrupted archive duplicates only once. */
+    fun exportTo(destination: OutputStream): ReviewNumericBackup.Receipt = synchronized(lock) {
+        val usage = inventory()
+        require(usage.ids.size <= 1000 && usage.bytes <= 64L*1024*1024)
+        val active = read()
+        val ids = usage.ids.sorted()
+        for (id in ids) {
+            val saved = requireNotNull(archived(id))
+            if (id == active?.sessionId) require(saved == active)
+        }
+        val selected = ids.filter { it != active?.sessionId }
+        ReviewNumericBackup.write(destination,selected.size,active) { index ->
+            requireNotNull(archived(selected[index]))
+        }
+    }
+
+    /** Publish complete verified tree, only into a physically empty destination. */
+    fun restoreFrom(source: InputStream): Boolean = synchronized(lock) {
+        if (restored() || !legacyEmpty()) return@synchronized false
+        val transaction = java.nio.file.Files.createTempDirectory(legacyFile.parentFile!!.toPath(),
+            "numeric-restore-").toFile()
+        try {
+            val archive = File(transaction,"archive").also { check(it.mkdir()) }
+            var total = 0L
+            var count = 0
+            val receipt = ReviewNumericBackup.parse(source) { saved,active ->
+                val bytes = ReviewNumericCodec.encode(saved)
+                if (!active) {
+                    require(++count <= archiveLimit)
+                    total = Math.addExact(total,bytes.size.toLong())
+                    require(total <= archiveBytes)
+                }
+                val target = if (active) File(transaction,"active") else File(archive,saved.sessionId)
+                check(target.createNewFile())
+                FileOutputStream(target).use { out -> out.write(bytes); out.fd.sync() }
+            }
+            val archived = requireNotNull(archive.listFiles()).sortedBy { it.name }
+            val active = read(AtomicFile(File(transaction,"active")))
+            val sink = object : OutputStream() {
+                override fun write(b: Int) {}
+                override fun write(b: ByteArray,off: Int,len: Int) {}
+            }
+            val checked = ReviewNumericBackup.write(sink,archived.size,active) { index ->
+                requireNotNull(read(AtomicFile(archived[index]))).also {
+                    require(it.sessionId == archived[index].name && it.attempt.finished)
+                }
+            }
+            require(checked == receipt)
+            check(!exists(restoredRoot) && legacyEmpty())
+            java.nio.file.Files.move(transaction.toPath(),restoredRoot.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            check(restored())
+            true
+        } finally {
+            if (transaction.exists()) check(transaction.deleteRecursively())
+        }
+    }
 
     private fun archived(id: String): ReviewNumericCodec.Saved? {
         require(UUID.fromString(id).toString() == id)
