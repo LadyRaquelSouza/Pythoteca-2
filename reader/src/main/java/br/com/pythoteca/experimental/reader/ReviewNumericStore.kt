@@ -380,6 +380,13 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
 
     fun roundState(): ReviewNumericRoundState.State? = synchronized(lock) { readRound() }
 
+    /** Read-only recommendation, never replaces a current round. */
+    fun recommendRound(seed: Long,allowed: Set<ReviewNumeric.Family>): ReviewNumericAdaptive.Recommendation? =
+        synchronized(lock) {
+            if (read() != null || readRound() != null) return@synchronized null
+            ReviewNumericAdaptive.recommend(evidence(),seed,allowed)
+        }
+
     /** Explicitly open a new cycle; never reset a live or exhausted one implicitly. */
     fun beginRound(request: ReviewNumericRounds.Request): ReviewNumericRoundState.State? = synchronized(lock) {
         require(request.count == 1)
