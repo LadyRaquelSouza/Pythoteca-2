@@ -77,6 +77,31 @@ internal object ReviewNumericStoreCheck {
             val backupBytes = backup.toByteArray()
             check(receipt.archived == 3 && receipt.hasActive)
             check(ReviewNumericBackup.verify(backupBytes.inputStream()) == receipt)
+            // Both namespaces are mandatory, including an empty conventional history.
+            val conventional = ReviewCheckpointStore(context,name+"-conv")
+            val root = context.noBackupFilesDir
+            val integrated = java.io.ByteArrayOutputStream()
+            val integratedReceipt = ReviewIntegratedBackup.export(integrated,root,conventional,store)
+            val integratedBytes = integrated.toByteArray()
+            check(integratedReceipt.numeric == receipt && integratedReceipt.conventional.local.archived == 0 &&
+                !integratedReceipt.conventional.local.hasActive)
+            check(ReviewIntegratedBackup.verify(integratedBytes.inputStream(),root) == integratedReceipt)
+            val extracted = java.nio.file.Files.createTempDirectory(root.toPath(),"review-integrated-test-").toFile()
+            try {
+                check(ReviewIntegratedBackup.extract(integratedBytes.inputStream(),extracted) == integratedReceipt)
+                check(File(extracted,"numeric").readBytes().contentEquals(backupBytes))
+                val conventionalBytes = java.io.ByteArrayOutputStream()
+                check(conventional.exportSet(conventionalBytes) == integratedReceipt.conventional)
+                check(File(extracted,"conventional").readBytes().contentEquals(conventionalBytes.toByteArray()))
+                for (bad in listOf(integratedBytes.copyOf(integratedBytes.size-1),integratedBytes+byteArrayOf(0),
+                    integratedBytes.copyOf().also { it[15]=1 },
+                    integratedBytes.copyOf().also { it[it.lastIndex]=(it.last().toInt() xor 1).toByte() })) {
+                    check(runCatching { ReviewIntegratedBackup.verify(bad.inputStream(),root) }.isFailure)
+                }
+                check(runCatching { ReviewIntegratedBackup.write(java.io.ByteArrayOutputStream(),root,
+                    { it.write(backupBytes) },{ it.write(backupBytes) }) }.isFailure)
+                check(store.load() == nextFinal && store.consult(final.sessionId) == consultation)
+            } finally { extracted.deleteRecursively() }
             val copyName = name+"-copy"
             val copyRoot = File(file.parentFile,"$copyName-restored")
             val copy = ReviewNumericStore(context,copyName)
