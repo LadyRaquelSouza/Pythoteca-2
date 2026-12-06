@@ -105,6 +105,8 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
     private val legacyArchive: File
     private val restoredRoot: File
     private val file: AtomicFile get() = AtomicFile(if (restored()) File(restoredRoot,"active") else legacyFile)
+    private val roundFile: AtomicFile get() = AtomicFile(if (restored())
+        File(restoredRoot,"round") else File(legacyFile.path+"-round"))
     private val archiveDir: File get() = if (restored()) File(restoredRoot,"archive") else legacyArchive
     init {
         require(name.matches(Regex("[a-z0-9-]{1,64}")))
@@ -132,7 +134,7 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
     fun load(): ReviewNumericCodec.Saved? = synchronized(lock) { read() }
 
     fun start(spec: ReviewNumeric.Spec): ReviewNumericCodec.Saved? = synchronized(lock) {
-        if (read() != null) return@synchronized null
+        if (read() != null || readRound() != null) return@synchronized null
         val saved = ReviewNumericCodec.Saved(UUID.randomUUID().toString(),0,
             ReviewNumericAttempt(spec).snapshot())
         write(saved)
@@ -189,7 +191,9 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
         java.nio.file.LinkOption.NOFOLLOW_LINKS)
 
     private fun legacyEmpty(): Boolean =
-        listOf(legacyFile,File(legacyFile.path+".bak"),File(legacyFile.path+".new")).none { exists(it) } &&
+        listOf(legacyFile,File(legacyFile.path+".bak"),File(legacyFile.path+".new"),
+            File(legacyFile.path+"-round"),File(legacyFile.path+"-round.bak"),
+            File(legacyFile.path+"-round.new")).none { exists(it) } &&
             (!exists(legacyArchive) || (java.nio.file.Files.isDirectory(legacyArchive.toPath(),
                 java.nio.file.LinkOption.NOFOLLOW_LINKS) && legacyArchive.listFiles()?.isEmpty() == true))
 
@@ -204,6 +208,7 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
 
     /** Complete numeric namespace, including interrupted archive duplicates only once. */
     fun exportTo(destination: OutputStream): ReviewNumericBackup.Receipt = synchronized(lock) {
+        val round = readRound()
         val usage = inventory()
         require(usage.ids.size <= 1000 && usage.bytes <= 64L*1024*1024)
         val active = read()
@@ -213,7 +218,7 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
             if (id == active?.sessionId) require(saved == active)
         }
         val selected = ids.filter { it != active?.sessionId }
-        ReviewNumericBackup.write(destination,selected.size,active) { index ->
+        ReviewNumericBackup.write(destination,selected.size,active,round) { index ->
             requireNotNull(archived(selected[index]))
         }
     }
@@ -238,13 +243,21 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
                 check(target.createNewFile())
                 FileOutputStream(target).use { out -> out.write(bytes); out.fd.sync() }
             }
+            receipt.round?.let { round ->
+                FileOutputStream(File(transaction,"round")).use { out ->
+                    out.write(ReviewNumericRoundState.encode(round)); out.fd.sync()
+                }
+            }
             val archived = requireNotNull(archive.listFiles()).sortedBy { it.name }
             val active = read(AtomicFile(File(transaction,"active")))
             val sink = object : OutputStream() {
                 override fun write(b: Int) {}
                 override fun write(b: ByteArray,off: Int,len: Int) {}
             }
-            val checked = ReviewNumericBackup.write(sink,archived.size,active) { index ->
+            val checked = ReviewNumericBackup.write(sink,archived.size,active,
+                File(transaction,"round").takeIf { it.exists() }?.let {
+                    ReviewNumericRoundState.decode(it.readBytes())
+                }) { index ->
                 requireNotNull(read(AtomicFile(archived[index]))).also {
                     require(it.sessionId == archived[index].name && it.attempt.finished)
                 }
@@ -337,15 +350,117 @@ internal class ReviewNumericStore(context: Context, name: String = "review-numer
         java.util.List.copyOf(entries)
     }
 
+    private fun readRound(): ReviewNumericRoundState.State? {
+        val target = roundFile
+        val base = target.baseFile
+        val bak = File(base.path+".bak")
+        val pending = File(base.path+".new")
+        if (!exists(base) && !exists(bak)) {
+            check(!exists(pending)) { "Uncommitted numeric round" }
+            return null
+        }
+        require(listOf(base,bak,pending).all {
+            !exists(it) || java.nio.file.Files.isRegularFile(it.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        })
+        return target.openRead().use {
+            ReviewNumericRoundState.decode(it.readNBytes(ReviewNumericRoundState.MAX_BYTES+1))
+        }
+    }
+    private fun writeRound(state: ReviewNumericRoundState.State) {
+        val bytes = ReviewNumericRoundState.encode(state)
+        val target = roundFile
+        val stream = target.startWrite()
+        try {
+            stream.write(bytes); stream.fd.sync(); target.finishWrite(stream)
+        } catch (e: Exception) {
+            target.failWrite(stream); throw e
+        }
+        check(readRound() == state)
+    }
+
+    fun roundState(): ReviewNumericRoundState.State? = synchronized(lock) { readRound() }
+
+    /** Explicitly open a new cycle; never reset a live or exhausted one implicitly. */
+    fun beginRound(request: ReviewNumericRounds.Request): ReviewNumericRoundState.State? = synchronized(lock) {
+        require(request.count == 1)
+        if (read() != null || readRound() != null) return@synchronized null
+        val state = ReviewNumericRoundState.State(UUID.randomUUID().toString(),request)
+        writeRound(state)
+        state
+    }
+
+    /** A completed archive is the acknowledgement of a reservation. A crash
+     * before active creation replays the exact reserved UUID and question.
+     */
+    private fun reconcile(state: ReviewNumericRoundState.State): ReviewNumericRoundState.State {
+        val pending = state.pending ?: return state
+        val saved = archived(pending.sessionId) ?: return state
+        require(saved.attempt.spec == ReviewNumeric.Spec(ReviewNumeric.VERSION,state.request.family,pending.value))
+        val active = read()
+        if (active != null) {
+            require(active == saved)
+            check(archive(saved) == ArchiveOutcome.SAVED)
+        }
+        val next = state.copy(pending=null)
+        writeRound(next)
+        return next
+    }
+
+    /** Only explicit user action may close a cycle. No pending work is discarded. */
+    fun closeRound(id: String): Boolean = synchronized(lock) {
+        val old = readRound() ?: return@synchronized false
+        if (old.id != id || read() != null) return@synchronized false
+        val state = reconcile(old)
+        if (state.pending != null) return@synchronized false
+        roundFile.delete()
+        check(readRound() == null)
+        true
+    }
+
+    fun nextInRound(id: String): RoundStart = synchronized(lock) {
+        val old = readRound() ?: return@synchronized RoundStart(StartStatus.NO_ROUND)
+        if (old.id != id) return@synchronized RoundStart(StartStatus.NO_ROUND)
+        val state = reconcile(old)
+        val active = read()
+        if (active != null) {
+            val pending = requireNotNull(state.pending)
+            require(active.sessionId == pending.sessionId &&
+                active.attempt.spec == ReviewNumeric.Spec(ReviewNumeric.VERSION,state.request.family,pending.value))
+            return@synchronized RoundStart(StartStatus.OCCUPIED,active)
+        }
+        if (state.exhausted) return@synchronized RoundStart(StartStatus.EXHAUSTED)
+        val usage = inventory()
+        if (usage.ids.size >= archiveLimit || usage.bytes >= archiveBytes)
+            return@synchronized RoundStart(StartStatus.FULL)
+        val pending = state.pending ?: run {
+            val request = state.request
+            val excluded = state.used.mapTo(HashSet()) {
+                ReviewNumeric.Spec(ReviewNumeric.VERSION,request.family,it).id
+            }
+            val next = ReviewNumericRounds.select(request,evidence(),excluded).specs.firstOrNull()
+            if (next == null) {
+                writeRound(state.copy(exhausted=true))
+                return@synchronized RoundStart(StartStatus.EXHAUSTED)
+            }
+            val reservation = ReviewNumericRoundState.Reservation(UUID.randomUUID().toString(),next.value)
+            writeRound(state.copy(used=state.used+next.value,pending=reservation))
+            reservation
+        }
+        val spec = ReviewNumeric.Spec(ReviewNumeric.VERSION,state.request.family,pending.value)
+        val saved = ReviewNumericCodec.Saved(pending.sessionId,0,ReviewNumericAttempt(spec).snapshot())
+        write(saved)
+        RoundStart(StartStatus.STARTED,saved)
+    }
+
     /** Select and start under the shared lock, never treating an unreadable
      * history as an empty one. Exclusions for repeat cycles are caller supplied.
      */
-    enum class StartStatus { STARTED, OCCUPIED, EXHAUSTED, FULL }
+    enum class StartStatus { STARTED, OCCUPIED, EXHAUSTED, FULL, NO_ROUND }
     data class RoundStart(val status: StartStatus,val saved: ReviewNumericCodec.Saved? = null)
     fun startRound(request: ReviewNumericRounds.Request,usedInRound: Set<String> = emptySet()): RoundStart =
         synchronized(lock) {
             require(request.count == 1)
-            if (read() != null) return@synchronized RoundStart(StartStatus.OCCUPIED)
+            if (read() != null || readRound() != null) return@synchronized RoundStart(StartStatus.OCCUPIED)
             val usage = inventory()
             if (usage.ids.size >= archiveLimit || usage.bytes >= archiveBytes)
                 return@synchronized RoundStart(StartStatus.FULL)
