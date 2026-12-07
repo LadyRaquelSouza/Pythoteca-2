@@ -22,7 +22,7 @@ internal object AssessmentPresentation {
 
     /** Session-wide notices describe the last operation, not the selected
      * question. A waiting flag must already be scoped by the serialized owner.
-     * Do not pass any evaluator verdict into the presentation boundary.
+     * Only presence of experimental evidence is considered; its verdict is ignored.
      */
     fun project(view: ReviewCoordinator.View?, waitingForCurrent: Boolean,
                 waitingElsewhere: Boolean, status: ReviewWorker.AssessmentProbeStatus?,
