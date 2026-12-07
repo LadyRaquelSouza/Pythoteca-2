@@ -99,6 +99,9 @@ internal object AssessmentEvidenceWriterCheck {
             check(AssessmentPendingCoordinator(ReviewCheckpointStore(isolated), S(isolated))
                 .recover(revision, items, 1).status == AssessmentPendingCoordinator.Status.CONFLICT)
             check(pending.load() == completed && store.load() == before)
+            check(owner.replaceTerminal(completed, revision, items, "rev-0001", 1,
+                UUID(0, 12), true).status == AssessmentPendingCoordinator.Status.CONFLICT)
+            check(pending.load() == completed && store.load() == before)
             checkpointFile.writeBytes(byteArrayOf(1))
             check(reopened.commit(candidate, revision, items, 1) == W.Outcome.RELOAD_REQUIRED) { "ASSESSMENT_EVIDENCE_WRITER: check 14" }
             check(reopened.commit(candidate, revision, items, 1) == W.Outcome.RELOAD_REQUIRED) { "ASSESSMENT_EVIDENCE_WRITER: check 15" }
