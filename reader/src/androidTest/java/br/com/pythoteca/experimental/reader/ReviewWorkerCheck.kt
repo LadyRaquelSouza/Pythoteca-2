@@ -310,7 +310,7 @@ internal object ReviewWorkerCheck {
         val pause = java.util.concurrent.atomic.AtomicBoolean(false)
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
-        val worker = ReviewWorker.isolatedAssessmentProbe(store, pending) {
+        val worker = ReviewWorker.isolatedAssessmentProbe(store, pending, clock = { 1000L }) {
             if (pause.compareAndSet(true, false)) {
                 entered.countDown()
                 check(release.await(20, java.util.concurrent.TimeUnit.SECONDS))
@@ -333,6 +333,7 @@ internal object ReviewWorkerCheck {
             return requireNotNull(state.assessmentProbeRequest)
         }
         val response = """{"result":"correta"}""".toByteArray(Charsets.UTF_8)
+        var firstClosed = false
         try {
             check(worker.start(revision, items, ReviewSession.Purpose.RECOVERY))
             idle(worker)
@@ -360,6 +361,7 @@ internal object ReviewWorkerCheck {
             // Explicitly close the first fixture; a new owner resumes the same
             // checkpoint for the real monotonic-clock scheduler test.
             worker.closeIsolated()
+            firstClosed = true
             val timed = ReviewWorker.isolatedAssessmentProbe(store, pending, timeoutMillis = 2000L)
             try {
                 check(timed.resume(revision, items))
@@ -386,8 +388,10 @@ internal object ReviewWorkerCheck {
             android.util.Log.i("PythotecaProbe", "REVIEW_ASSESSMENT_MAILBOX_OK")
         } finally {
             release.countDown()
-            idle(worker)
-            worker.closeIsolated()
+            if (!firstClosed) {
+                idle(worker)
+                worker.closeIsolated()
+            }
             check(dir.deleteRecursively())
         }
     }
