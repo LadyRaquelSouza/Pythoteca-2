@@ -51,10 +51,37 @@ internal object AssessmentPendingCoordinatorCheck {
             check(store.load()?.phase == S.Phase.CANCELLED && academic.load() == changed)
             check(reopened.inspectCallback(nextId, revision, items, 1).status == C.Status.REJECTED)
             check(reopened.create(revision, items, "rev-0001", 1, UUID(0, 5)).status == C.Status.REJECTED)
+            val cancelled = requireNotNull(store.load())
+            check(reopened.replaceTerminal(cancelled, revision, items, "rev-0001", 1,
+                UUID(0, 5), false).status == C.Status.REJECTED)
+            check(reopened.replaceTerminal(cancelled, revision, items, "rev-0001", 1,
+                cancelled.key.attemptId, true).status == C.Status.REJECTED)
+            check(reopened.replaceTerminal(cancelled, "b".repeat(40), items, "rev-0001", 1,
+                UUID(0, 5), true).status == C.Status.CONFLICT)
+            check(store.load() == cancelled && academic.load() == changed)
+            val replacement = requireNotNull(reopened.replaceTerminal(cancelled, revision, items,
+                "rev-0001", 1, UUID(0, 5), true).record)
+            check(replacement.phase == S.Phase.PENDING && replacement.version == cancelled.version + 1)
+            check(replacement.generation == 0L && replacement.requestId == null)
+            check(replacement.key.responseDigest != cancelled.key.responseDigest)
+            check(reopened.replaceTerminal(cancelled, revision, items, "rev-0001", 1,
+                UUID(0, 6), true).status == C.Status.REJECTED)
+            check(reopened.replaceTerminal(replacement, revision, items, "rev-0001", 1,
+                UUID(0, 6), true).status == C.Status.REJECTED)
+            val restarted = C(academic, S(isolated))
+            check(restarted.recover(revision, items, 1).record == replacement)
+            val newId = replacement.key.identity(UUID(0, 7), 1)
+            val newFlight = requireNotNull(restarted.issue(replacement, newId, revision, items, 1, true).record)
+            check(newFlight.accepts(newId) && !newFlight.accepts(identity) && !newFlight.accepts(nextId))
+            check(restarted.inspectCallback(identity, revision, items, 1).status == C.Status.REJECTED)
+            check(restarted.inspectCallback(newId, revision, items, 1).status == C.Status.CURRENT)
+            check(restarted.replaceTerminal(newFlight, revision, items, "rev-0001", 1,
+                UUID(0, 8), true).status == C.Status.REJECTED)
+            check(academic.load() == changed)
             val file = File(dir, "assessment-pending-v1")
             file.writeBytes(byteArrayOf(1))
-            check(reopened.inspect(revision, items, 1).status == C.Status.RELOAD_REQUIRED)
-            check(reopened.inspect(revision, items, 1).status == C.Status.RELOAD_REQUIRED)
+            check(restarted.inspect(revision, items, 1).status == C.Status.RELOAD_REQUIRED)
+            check(restarted.inspect(revision, items, 1).status == C.Status.RELOAD_REQUIRED)
             check(academic.load() == changed)
             AssessmentAcademicCommitCheck.run()
             AssessmentEvidenceWriterCheck.run(context)
