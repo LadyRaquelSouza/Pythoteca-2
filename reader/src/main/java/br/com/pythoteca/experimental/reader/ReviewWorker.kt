@@ -14,6 +14,7 @@ import br.com.pythoteca.experimental.reader.assessment.AssessmentWire
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,7 +68,10 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
                                 val bytes: ByteArray = byteArrayOf())
     private var mailbox: Delivery? = null
     private var settlingRequest: UUID? = null
-    private val timer = if (probePending != null) Executors.newSingleThreadScheduledExecutor() else null
+    private val timer = if (probePending != null) ScheduledThreadPoolExecutor(1).apply {
+        removeOnCancelPolicy = true
+        setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+    } else null
     private var timerTask: ScheduledFuture<*>? = null
     private var timerRequest: UUID? = null
     private var timerToken: Any? = null
