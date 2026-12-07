@@ -174,6 +174,7 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
                 error = current == null)
         } else {
             val active = probeFlight
+            var assessmentStatus: AssessmentProbeStatus? = null
             if (active != null && action == ReviewCoordinator.Action.Finish)
                 return@enqueue State(view = current.view(), outcome = ReviewCoordinator.Outcome.REJECTED)
             // Cancel before a draft mutation of the assessed activity, including
@@ -183,9 +184,10 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
                 current.view().question.id == active.record.key.activityId) {
                 val cancelled = settleProbe(active.ticket.identity.requestId, ProbeEvent.CANCEL)
                 if (cancelled.error || probeFlight != null) return@enqueue cancelled
+                assessmentStatus = cancelled.assessmentProbeStatus
             }
             val outcome = current.apply(action)
-            State(view = current.view(), outcome = outcome)
+            State(view = current.view(), outcome = outcome, assessmentProbeStatus = assessmentStatus)
         }
     }
 
@@ -204,62 +206,62 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
      */
     private fun beginProbe(expected: State, revision: String, copy: List<ReviewBank.Activity>,
                            rubricRevision: Int, pending: AssessmentPendingStore): State {
-            if (probeFlight != null) return probeState(AssessmentProbeStatus.REJECTED)
-            val current = coordinator ?: return probeState(AssessmentProbeStatus.REJECTED)
-            val view = current.view()
-            if (view != expected.view || view.requiresReload || view.finished ||
-                view.question.format != "text" || view.response.draft.isBlank() ||
-                view.response.assessmentEvidence != null) return probeState(AssessmentProbeStatus.REJECTED)
-            // Verify the complete durable session against original content before
-            // starting any pending transition; never infer from a UI snapshot.
-            val saved = store.load() ?: return probeUncertain(expected.view)
-            val verified = ReviewCoordinator.resume(store, revision, copy)
-                ?: return probeUncertain(expected.view)
-            if (verified.view() != view || saved.sessionId != view.sessionId)
-                return probeUncertain(expected.view)
-            val existing = pending.load()
-            // No cross-session release and no rubric-change inference in this probe.
-            if (existing != null && (existing.key.sessionId.toString() != saved.sessionId ||
-                    existing.key.publicationRevision != revision ||
-                    existing.key.rubricRevision != rubricRevision)) return probeState(AssessmentProbeStatus.REJECTED)
-            val owner = AssessmentPendingCoordinator(store, pending)
-            val recovered = owner.recover(revision, copy, rubricRevision)
-            if (recovered.status == AssessmentPendingCoordinator.Status.RELOAD_REQUIRED ||
-                recovered.status == AssessmentPendingCoordinator.Status.CONFLICT)
-                return probeUncertain(expected.view)
-            val attemptId = UUID.randomUUID()
-            val prepared = when (recovered.status) {
-                AssessmentPendingCoordinator.Status.EMPTY ->
-                    owner.create(revision, copy, view.question.id, rubricRevision, attemptId)
-                AssessmentPendingCoordinator.Status.CANCELLED,
-                AssessmentPendingCoordinator.Status.INVALIDATED,
-                AssessmentPendingCoordinator.Status.COMPLETED ->
-                    owner.replaceTerminal(requireNotNull(recovered.record), revision, copy,
-                        view.question.id, rubricRevision, attemptId, true)
-                else -> return probeState(AssessmentProbeStatus.REJECTED) // no automatic resend
-            }
-            if (prepared.status == AssessmentPendingCoordinator.Status.RELOAD_REQUIRED ||
-                prepared.status == AssessmentPendingCoordinator.Status.CONFLICT)
-                return probeUncertain(expected.view)
-            if (prepared.status != AssessmentPendingCoordinator.Status.CURRENT)
-                return probeState(AssessmentProbeStatus.REJECTED)
-            val record = requireNotNull(prepared.record)
-            val scope = AssessmentContract.Scope(
-                copy.single { it.id() == view.question.id }.primaryDiscipline(), AssessmentContract.Mode.CONTEXTUAL)
-            val model = AssessmentContract.Model("synthetic", "synthetic", "fixture", scope,
-                true, true, true, AssessmentContract.Price.VERIFIED_FREE,
-                AssessmentContract.Availability.AVAILABLE)
-            val candidate = AssessmentRoute.Candidate(model,
-                AssessmentUsage.QuotaScope("synthetic", UUID.randomUUID(), "fixture"))
-            val exchange = AssessmentExchange(AssessmentRoute(record.key.attemptId,
-                record.key.activityDigest, rubricRevision, record.key.purpose, scope, 1, false), 30_000L)
-            val ticket = requireNotNull(exchange.issue(listOf(candidate), UUID.randomUUID(), probeClock())).ticket
-            val issued = owner.issue(record, ticket.identity, revision, copy, rubricRevision, true)
-            if (issued.status != AssessmentPendingCoordinator.Status.CURRENT)
-                return probeUncertain(expected.view)
-            val flight = requireNotNull(issued.record)
-            probeFlight = ProbeFlight(owner, flight, exchange, ticket, revision, copy, rubricRevision)
-            return probeState(AssessmentProbeStatus.WAITING)
+        if (probeFlight != null) return probeState(AssessmentProbeStatus.REJECTED)
+        val current = coordinator ?: return probeState(AssessmentProbeStatus.REJECTED)
+        val view = current.view()
+        if (view != expected.view || view.requiresReload || view.finished ||
+            view.question.format != "text" || view.response.draft.isBlank() ||
+            view.response.assessmentEvidence != null) return probeState(AssessmentProbeStatus.REJECTED)
+        // Verify the complete durable session against original content before
+        // starting any pending transition; never infer from a UI snapshot.
+        val saved = store.load() ?: return probeUncertain(expected.view)
+        val verified = ReviewCoordinator.resume(store, revision, copy)
+            ?: return probeUncertain(expected.view)
+        if (verified.view() != view || saved.sessionId != view.sessionId)
+            return probeUncertain(expected.view)
+        val existing = pending.load()
+        // No cross-session release and no rubric-change inference in this probe.
+        if (existing != null && (existing.key.sessionId.toString() != saved.sessionId ||
+                existing.key.publicationRevision != revision ||
+                existing.key.rubricRevision != rubricRevision)) return probeState(AssessmentProbeStatus.REJECTED)
+        val owner = AssessmentPendingCoordinator(store, pending)
+        val recovered = owner.recover(revision, copy, rubricRevision)
+        if (recovered.status == AssessmentPendingCoordinator.Status.RELOAD_REQUIRED ||
+            recovered.status == AssessmentPendingCoordinator.Status.CONFLICT)
+            return probeUncertain(expected.view)
+        val attemptId = UUID.randomUUID()
+        val prepared = when (recovered.status) {
+            AssessmentPendingCoordinator.Status.EMPTY ->
+                owner.create(revision, copy, view.question.id, rubricRevision, attemptId)
+            AssessmentPendingCoordinator.Status.CANCELLED,
+            AssessmentPendingCoordinator.Status.INVALIDATED,
+            AssessmentPendingCoordinator.Status.COMPLETED ->
+                owner.replaceTerminal(requireNotNull(recovered.record), revision, copy,
+                    view.question.id, rubricRevision, attemptId, true)
+            else -> return probeState(AssessmentProbeStatus.REJECTED) // no automatic resend
+        }
+        if (prepared.status == AssessmentPendingCoordinator.Status.RELOAD_REQUIRED ||
+            prepared.status == AssessmentPendingCoordinator.Status.CONFLICT)
+            return probeUncertain(expected.view)
+        if (prepared.status != AssessmentPendingCoordinator.Status.CURRENT)
+            return probeState(AssessmentProbeStatus.REJECTED)
+        val record = requireNotNull(prepared.record)
+        val scope = AssessmentContract.Scope(
+            copy.single { it.id() == view.question.id }.primaryDiscipline(), AssessmentContract.Mode.CONTEXTUAL)
+        val model = AssessmentContract.Model("synthetic", "synthetic", "fixture", scope,
+            true, true, true, AssessmentContract.Price.VERIFIED_FREE,
+            AssessmentContract.Availability.AVAILABLE)
+        val candidate = AssessmentRoute.Candidate(model,
+            AssessmentUsage.QuotaScope("synthetic", UUID.randomUUID(), "fixture"))
+        val exchange = AssessmentExchange(AssessmentRoute(record.key.attemptId,
+            record.key.activityDigest, rubricRevision, record.key.purpose, scope, 1, false), 30_000L)
+        val ticket = requireNotNull(exchange.issue(listOf(candidate), UUID.randomUUID(), probeClock())).ticket
+        val issued = owner.issue(record, ticket.identity, revision, copy, rubricRevision, true)
+        if (issued.status != AssessmentPendingCoordinator.Status.CURRENT)
+            return probeUncertain(expected.view)
+        val flight = requireNotNull(issued.record)
+        probeFlight = ProbeFlight(owner, flight, exchange, ticket, revision, copy, rubricRevision)
+        return probeState(AssessmentProbeStatus.WAITING)
     }
 
     /** One owner settles a bounded simulated callback. No raw output is retained
