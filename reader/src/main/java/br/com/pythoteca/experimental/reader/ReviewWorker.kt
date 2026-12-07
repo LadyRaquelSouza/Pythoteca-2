@@ -13,6 +13,8 @@ import br.com.pythoteca.experimental.reader.assessment.AssessmentUsage
 import br.com.pythoteca.experimental.reader.assessment.AssessmentWire
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,7 +26,9 @@ import kotlinx.coroutines.flow.asStateFlow
 internal class ReviewWorker private constructor(private val store: ReviewCheckpointStore,
     private val beforeOperation: () -> Unit = {},
     private val probePending: AssessmentPendingStore? = null,
-    private val probeClock: () -> Long = { android.os.SystemClock.elapsedRealtime() }) {
+    private val probeClock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    private val probeTimeoutMillis: Long = 30_000L) {
+    init { require(probeTimeoutMillis in 1L..120_000L) }
     data class State(
         val busy: Boolean = false,
         val view: ReviewCoordinator.View? = null,
@@ -56,21 +60,102 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
     private var probeFlight: ProbeFlight? = null // worker thread only
     private enum class ProbeEvent { RESPONSE, CANCEL, EXPIRE }
 
+    // All mailbox/timer bookkeeping is under gate; only the worker accesses
+    // ProbeFlight. Exactly one bounded queued terminal event, not an unbounded
+    // executor queue. Accepted delivery is process-local, not durable.
+    private data class Delivery(val request: UUID, val event: ProbeEvent,
+                                val bytes: ByteArray = byteArrayOf())
+    private var mailbox: Delivery? = null
+    private var settlingRequest: UUID? = null
+    private val timer = if (probePending != null) Executors.newSingleThreadScheduledExecutor() else null
+    private var timerTask: ScheduledFuture<*>? = null
+    private var timerRequest: UUID? = null
+    private var timerToken: Any? = null
+
     private fun enqueue(expected: State? = null, operation: () -> State): Boolean = synchronized(gate) {
         val before = mutableState.value
         if (closed || before.busy || before.generation == Long.MAX_VALUE) return@synchronized false
         if (expected != null && (expected.busy || expected != before)) return@synchronized false
+        dispatchLocked(before, null, operation)
+        true
+    }
+
+    /** Called only with gate held. Never publish an idle state between a
+     * completed operation and the draining of an already accepted delivery.
+     */
+    private fun dispatchLocked(before: State, delivery: Delivery?, operation: () -> State) {
+        settlingRequest = delivery?.request
         mutableState.value = before.copy(busy = true, outcome = null, error = false)
         executor.execute {
             val next = try { beforeOperation(); operation() } catch (_: Exception) {
                 coordinator = null
-                probeFlight = null // durable slot requires explicit recovery
+                probeFlight = null
                 State(view = before.view, error = true)
             }
-            synchronized(gate) { mutableState.value = next.copy(generation = before.generation + 1, workerId = workerId,
-                assessmentProbeRequest = probeFlight?.ticket?.identity?.requestId) }
+            synchronized(gate) {
+                settlingRequest = null
+                val published = next.copy(busy = false, generation = before.generation + 1,
+                    workerId = workerId, assessmentProbeRequest = probeFlight?.ticket?.identity?.requestId)
+                val queued = mailbox
+                mailbox = null
+                if (queued != null && queued.request == published.assessmentProbeRequest &&
+                    published.generation < Long.MAX_VALUE && !published.error) {
+                    // Reserve the next owner operation before releasing the gate.
+                    dispatchLocked(published, queued) { settleProbe(queued.request, queued.event, queued.bytes) }
+                } else {
+                    mutableState.value = published
+                }
+                syncTimerLocked()
+            }
         }
-        true
+    }
+
+    /** Timer never touches the exchange or checkpoint. It submits a wakeup
+     * tagged with the request identity; owner rechecks monotonic time.
+     */
+    private fun syncTimerLocked() {
+        val scheduler = timer ?: return
+        val active = probeFlight
+        val waiting = active?.exchange?.waiting()
+        val id = waiting?.ticket?.identity?.requestId
+        if (id == null || closed || mutableState.value.generation == Long.MAX_VALUE) {
+            timerTask?.cancel(false)
+            timerTask = null
+            timerRequest = null
+            timerToken = null
+            return
+        }
+        if (timerRequest == id && timerTask != null) return
+        timerTask?.cancel(false)
+        timerRequest = id
+        val token = Any()
+        timerToken = token
+        val delay = (requireNotNull(waiting).deadlineMillis - probeClock()).coerceAtLeast(1L)
+        timerTask = scheduler.schedule({
+            synchronized(gate) {
+                if (!closed && timerToken === token) {
+                    timerTask = null
+                    timerRequest = null
+                    timerToken = null
+                    offerDeliveryLocked(Delivery(id, ProbeEvent.EXPIRE), activeOnly = true)
+                }
+            }
+        }, delay, TimeUnit.MILLISECONDS)
+    }
+
+    private fun offerDeliveryLocked(delivery: Delivery, activeOnly: Boolean): Boolean {
+        val before = mutableState.value
+        if (closed || before.generation == Long.MAX_VALUE) return false
+        val matches = delivery.request == before.assessmentProbeRequest
+        if (activeOnly && !matches) return false
+        if (before.busy) {
+            if (!matches || mailbox != null || settlingRequest == delivery.request ||
+                before.generation >= Long.MAX_VALUE - 1) return false
+            mailbox = delivery
+            return true
+        }
+        dispatchLocked(before, delivery) { settleProbe(delivery.request, delivery.event, delivery.bytes) }
+        return true
     }
 
     private fun snapshot(items: List<ReviewBank.Activity>) = items.map { a ->
@@ -254,7 +339,7 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         val candidate = AssessmentRoute.Candidate(model,
             AssessmentUsage.QuotaScope("synthetic", UUID.randomUUID(), "fixture"))
         val exchange = AssessmentExchange(AssessmentRoute(record.key.attemptId,
-            record.key.activityDigest, rubricRevision, record.key.purpose, scope, 1, false), 30_000L)
+            record.key.activityDigest, rubricRevision, record.key.purpose, scope, 1, false), probeTimeoutMillis)
         val ticket = requireNotNull(exchange.issue(listOf(candidate), UUID.randomUUID(), probeClock())).ticket
         val issued = owner.issue(record, ticket.identity, revision, copy, rubricRevision, true)
         if (issued.status != AssessmentPendingCoordinator.Status.CURRENT)
@@ -265,7 +350,7 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
     }
 
     /** One owner settles a bounded simulated callback. No raw output is retained
-     * or projected. A busy worker refuses enqueue; no delivery guarantee yet.
+     * or projected. The bounded mailbox hands terminal events to the owner.
      */
     private fun settleProbe(request: UUID, event: ProbeEvent, bytes: ByteArray = byteArrayOf()): State {
         val active = probeFlight ?: return probeState(AssessmentProbeStatus.REJECTED)
@@ -345,14 +430,16 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         if (probePending == null) return false
         // Bound our copy; an oversized body is represented as invalid, not truncated.
         val copy = if (bytes.size <= AssessmentWire.MAX_RESPONSE_BYTES) bytes.copyOf() else byteArrayOf()
-        return enqueue { settleProbe(request, ProbeEvent.RESPONSE, copy) }
+        return synchronized(gate) { offerDeliveryLocked(Delivery(request, ProbeEvent.RESPONSE, copy), false) }
     }
 
     internal fun cancelAssessmentProbe(expected: State, request: UUID): Boolean =
         probePending != null && enqueue(expected) { settleProbe(request, ProbeEvent.CANCEL) }
 
     internal fun expireAssessmentProbe(request: UUID): Boolean =
-        probePending != null && enqueue { settleProbe(request, ProbeEvent.EXPIRE) }
+        probePending != null && synchronized(gate) {
+            offerDeliveryLocked(Delivery(request, ProbeEvent.EXPIRE), false)
+        }
 
     /** Explicitly archive a completed session, then expose the empty active slot. */
     fun archive(expected: State): Boolean = enqueue(expected) {
@@ -384,14 +471,21 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         internal fun isolatedAssessmentProbe(store: ReviewCheckpointStore,
                                              pending: AssessmentPendingStore,
                                              clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+                                             timeoutMillis: Long = 30_000L,
                                              beforeOperation: () -> Unit = {}): ReviewWorker =
-            ReviewWorker(store, beforeOperation, pending, clock)
+            ReviewWorker(store, beforeOperation, pending, clock, timeoutMillis)
     }
     /** Test-only lifecycle; production singleton is never shut down by an Activity. */
     internal fun closeIsolated() {
         synchronized(gate) {
             check(this !== instance && !mutableState.value.busy)
             closed = true
+            mailbox = null
+            timerTask?.cancel(false)
+            timerTask = null
+            timerRequest = null
+            timerToken = null
+            timer?.shutdownNow()
             executor.shutdown()
         }
     }
