@@ -114,6 +114,21 @@ internal class AssessmentPendingStore(context: Context) {
         if (read() != null) null else write(Record(key))
     }
 
+    /** Coordinator must prove the old terminal evidence and the new binding
+     * against the same committed checkpoint under its exclusive owner.
+     * Atomic replacement, never a delete/create window.
+     */
+    fun replaceTerminal(expected: Record, key: AssessmentBinding.Key): Record? =
+        synchronized(lock) {
+            val current = read() ?: return@synchronized null
+            if (current != expected || current.phase !in setOf(Phase.CANCELLED, Phase.COMPLETED) ||
+                current.version == Long.MAX_VALUE || key.attemptId == current.key.attemptId ||
+                key.sessionId != current.key.sessionId ||
+                key.publicationRevision != current.key.publicationRevision ||
+                key.purpose != current.key.purpose) return@synchronized null
+            write(Record(key, version = current.version + 1))
+        }
+
     /** Explicit issuance after fresh authorization and checkpoint revalidation.
      * Persist before any future send. UUID uniqueness beyond this slot is caller-owned.
      */
