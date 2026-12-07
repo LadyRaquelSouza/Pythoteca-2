@@ -74,6 +74,7 @@ internal object ReviewWorkerCheck {
             } finally { idle(fresh); fresh.closeIsolated() }
             checkAssessmentProbe(context)
             checkSplitAssessmentProbe(context)
+            checkBoundedAssessmentDelivery(context)
             android.util.Log.i("PythotecaProbe","REVIEW_WORKER_OK")
         } finally {
             release.countDown()
@@ -285,6 +286,107 @@ internal object ReviewWorkerCheck {
             val deadline = SystemClock.elapsedRealtime() + 20000
             while (worker.state.value.busy && SystemClock.elapsedRealtime() < deadline)
                 SystemClock.sleep(10)
+            worker.closeIsolated()
+            check(dir.deleteRecursively())
+        }
+    }
+
+    private fun checkBoundedAssessmentDelivery(context: Context) {
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),
+            "review-worker-mailbox-").toFile()
+        val isolated = object : android.content.ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = dir
+        }
+        val store = ReviewCheckpointStore(isolated)
+        val pending = br.com.pythoteca.experimental.reader.assessment.AssessmentPendingStore(isolated)
+        val revision = "f".repeat(40)
+        val items = (1..3).map { n ->
+            ReviewBank.Activity("rev-000" + n, "Synthetic " + n, listOf("aula101"),
+                listOf("java"), "java", listOf("objective"), "family", 1,
+                "text", "Prompt", listOf("Hint"), "Reference", "Explanation", 2,
+                emptyList(), null)
+        }
+        val pause = java.util.concurrent.atomic.AtomicBoolean(false)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val worker = ReviewWorker.isolatedAssessmentProbe(store, pending) {
+            if (pause.compareAndSet(true, false)) {
+                entered.countDown()
+                check(release.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            }
+        }
+        fun idle(w: ReviewWorker): ReviewWorker.State {
+            val deadline = SystemClock.elapsedRealtime() + 20000
+            while (w.state.value.busy && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(10)
+            return w.state.value.also { check(!it.busy && !it.error) }
+        }
+        fun apply(w: ReviewWorker, action: ReviewCoordinator.Action): ReviewWorker.State {
+            check(w.apply(w.state.value, action))
+            return idle(w)
+        }
+        fun begin(w: ReviewWorker): UUID {
+            check(w.beginAssessmentProbe(w.state.value, revision, items, 1))
+            val state = idle(w)
+            check(state.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.WAITING)
+            return requireNotNull(state.assessmentProbeRequest)
+        }
+        val response = """{"result":"correta"}""".toByteArray(Charsets.UTF_8)
+        try {
+            check(worker.start(revision, items, ReviewSession.Purpose.RECOVERY))
+            idle(worker)
+            apply(worker, ReviewCoordinator.Action.Draft("First"))
+            val request = begin(worker)
+            pause.set(true)
+            check(worker.apply(worker.state.value, ReviewCoordinator.Action.Move(1)))
+            check(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            check(!worker.receiveAssessmentProbe(UUID.randomUUID(), response))
+            val mutableBytes = response.copyOf()
+            check(worker.receiveAssessmentProbe(request, mutableBytes))
+            mutableBytes.fill(0) // mailbox owns the bounded copy
+            check(!worker.receiveAssessmentProbe(request, response))
+            check(!worker.expireAssessmentProbe(request))
+            check(!worker.apply(worker.state.value, ReviewCoordinator.Action.Draft("Not queued")))
+            release.countDown()
+            val completed = idle(worker)
+            check(completed.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.COMPLETED)
+            check(completed.view?.position == 1 && completed.assessmentProbeRequest == null)
+            val saved = requireNotNull(store.load())
+            check(saved.checkpoint.responses[0].assessmentEvidence != null)
+            check(saved.checkpoint.responses[0].result == ReviewController.Result.UNANSWERED)
+            check(saved.checkpoint.responses[1].draft.isEmpty())
+            check(completed.view?.solution == null)
+            // Explicitly close the first fixture; a new owner resumes the same
+            // checkpoint for the real monotonic-clock scheduler test.
+            worker.closeIsolated()
+            val timed = ReviewWorker.isolatedAssessmentProbe(store, pending, timeoutMillis = 2000L)
+            try {
+                check(timed.resume(revision, items))
+                idle(timed)
+                apply(timed, ReviewCoordinator.Action.Draft("Second"))
+                val expiring = begin(timed)
+                val deadline = SystemClock.elapsedRealtime() + 15000
+                while (timed.state.value.assessmentProbeStatus != ReviewWorker.AssessmentProbeStatus.TIMED_OUT &&
+                    SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(10)
+                val expired = idle(timed)
+                check(expired.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.TIMED_OUT)
+                check(expired.assessmentProbeRequest == null)
+                check(store.load()!!.checkpoint.responses[1].assessmentEvidence == null)
+                check(timed.receiveAssessmentProbe(expiring, response))
+                check(idle(timed).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.REJECTED)
+                check(store.load()!!.checkpoint.responses[0] == saved.checkpoint.responses[0])
+                // The deadline never automatically issues a replacement.
+                check(pending.load()?.phase ==
+                    br.com.pythoteca.experimental.reader.assessment.AssessmentPendingStore.Phase.CANCELLED)
+            } finally {
+                idle(timed)
+                timed.closeIsolated()
+            }
+            android.util.Log.i("PythotecaProbe", "REVIEW_ASSESSMENT_MAILBOX_OK")
+        } finally {
+            release.countDown()
+            idle(worker)
             worker.closeIsolated()
             check(dir.deleteRecursively())
         }
