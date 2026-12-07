@@ -117,6 +117,52 @@ internal class AssessmentPendingCoordinator(
         Outcome(Status.CURRENT, checkNotNull(pending.create(key)))
     }
 
+    /** Explicit replacement limited to the same active, verified checkpoint.
+     * Archived/missing original evidence is not permission to release a slot.
+     * All checkpoint mutations must remain serialized with this operation.
+     */
+    fun replaceTerminal(expected: AssessmentPendingStore.Record, revision: String,
+                        items: List<ReviewBank.Activity>, activityId: String,
+                        rubricRevision: Int, attemptId: UUID,
+                        explicitIntent: Boolean): Outcome = guarded {
+        if (!ready || !explicitIntent || pending.load() != expected ||
+            expected.phase !in setOf(AssessmentPendingStore.Phase.CANCELLED,
+                AssessmentPendingStore.Phase.COMPLETED) ||
+            expected.key.attemptId == attemptId) return@guarded Outcome(Status.REJECTED)
+        val saved = checkpoints.load() ?: return@guarded Outcome(Status.CONFLICT, expected)
+        val old = expected.key
+        val index = saved.activityIds.indexOf(old.activityId)
+        if (saved.sessionId != old.sessionId.toString() ||
+            saved.publicationRevision != old.publicationRevision || revision != old.publicationRevision ||
+            saved.activityIds != items.map { it.id() } ||
+            index < 0 || saved.checkpoint.activityDigests.getOrNull(index) != old.activityDigest)
+            return@guarded Outcome(Status.CONFLICT, expected)
+        ReviewController.restore(items, saved.checkpoint)
+        val purpose = when (saved.checkpoint.purpose) {
+            ReviewSession.Purpose.RECOVERY -> AssessmentUsage.Purpose.RECOVERY
+            ReviewSession.Purpose.DIAGNOSTIC -> AssessmentUsage.Purpose.DIAGNOSTIC
+        }
+        if (purpose != old.purpose) return@guarded Outcome(Status.CONFLICT, expected)
+        val required = if (expected.phase == AssessmentPendingStore.Phase.COMPLETED)
+            EvidenceMatch.EXACT else EvidenceMatch.ABSENT
+        if (evidenceMatch(expected, saved, revision, items) != required)
+            return@guarded Outcome(Status.CONFLICT, expected)
+        // Prevent reuse of attempt identities still present in this checkpoint.
+        // Global uniqueness across archived sessions remains the owner's duty.
+        if (saved.checkpoint.responses.any { it.assessmentEvidence?.attemptId == attemptId })
+            return@guarded Outcome(Status.REJECTED)
+        val key = try {
+            AssessmentBinding.bind(saved, revision, items, activityId, rubricRevision, attemptId)
+        } catch (_: IllegalArgumentException) {
+            return@guarded Outcome(Status.REJECTED)
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            return@guarded Outcome(Status.REJECTED)
+        }
+        val next = pending.replaceTerminal(expected, key)
+            ?: return@guarded Outcome(Status.REJECTED)
+        Outcome(Status.CURRENT, next)
+    }
+
     /** Revalidate using a fresh committed checkpoint, not the UI draft. */
     fun inspect(revision: String, items: List<ReviewBank.Activity>, rubricRevision: Int): Outcome =
         guarded {

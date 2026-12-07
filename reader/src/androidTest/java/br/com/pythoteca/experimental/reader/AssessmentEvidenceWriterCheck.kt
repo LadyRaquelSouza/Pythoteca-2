@@ -99,12 +99,82 @@ internal object AssessmentEvidenceWriterCheck {
             check(AssessmentPendingCoordinator(ReviewCheckpointStore(isolated), S(isolated))
                 .recover(revision, items, 1).status == AssessmentPendingCoordinator.Status.CONFLICT)
             check(pending.load() == completed && store.load() == before)
+            check(owner.replaceTerminal(completed, revision, items, "rev-0001", 1,
+                UUID(0, 12), true).status == AssessmentPendingCoordinator.Status.CONFLICT)
+            check(pending.load() == completed && store.load() == before)
             checkpointFile.writeBytes(byteArrayOf(1))
             check(reopened.commit(candidate, revision, items, 1) == W.Outcome.RELOAD_REQUIRED) { "ASSESSMENT_EVIDENCE_WRITER: check 14" }
             check(reopened.commit(candidate, revision, items, 1) == W.Outcome.RELOAD_REQUIRED) { "ASSESSMENT_EVIDENCE_WRITER: check 15" }
+            // A separate fixture checks completion followed by another activity in the
+            // same verified session. No live controller retains the old checkpoint.
+            checkCompletedReplacement(context)
             println("ASSESSMENT_EVIDENCE_WRITER_OK")
         } finally {
             check(dir.deleteRecursively()) { "ASSESSMENT_EVIDENCE_WRITER: check 16" }
+        }
+    }
+
+    private fun checkCompletedReplacement(context: Context) {
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "completed-replace-").toFile()
+        val isolated = object : android.content.ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = dir
+        }
+        try {
+            val items = (1..2).map { n ->
+                ReviewBank.Activity("rev-000" + n, "Synthetic " + n, listOf("aula01"),
+                    listOf("java"), "java", listOf("objective"), "family", 1, "text",
+                    "Prompt", listOf("Hint"), "Solution", "Explanation", 5, emptyList(), null)
+            }
+            val revision = "c".repeat(40)
+            val academic = ReviewCheckpointStore(isolated)
+            val review = ReviewCoordinator.start(academic, revision, items, ReviewSession.Purpose.RECOVERY)
+            check(review.apply(ReviewCoordinator.Action.Draft("Primeira")) == ReviewCoordinator.Outcome.SAVED)
+            check(review.apply(ReviewCoordinator.Action.Move(1)) == ReviewCoordinator.Outcome.SAVED)
+            check(review.apply(ReviewCoordinator.Action.Draft("Segunda")) == ReviewCoordinator.Outcome.SAVED)
+            val before = requireNotNull(academic.load())
+            val pending = S(isolated)
+            val key = B.bind(before, revision, items, "rev-0001", 1, UUID(0, 21))
+            val first = requireNotNull(pending.create(key))
+            val identity = key.identity(UUID(0, 22), 1)
+            val flight = requireNotNull(pending.issue(first, identity))
+            val candidate = requireNotNull(C.prepare(flight, identity, A.Result.Academic(A.Verdict.CORRECT),
+                before, revision, items, 1))
+            check(W(academic, pending).commit(candidate, revision, items, 1) == W.Outcome.SAVED)
+            val saved = requireNotNull(academic.load())
+            val owner = AssessmentPendingCoordinator(academic, pending)
+            val terminal = requireNotNull(owner.recover(revision, items, 1).record)
+            check(terminal.phase == S.Phase.COMPLETED)
+            check(owner.replaceTerminal(terminal, revision, items, "rev-0001", 1,
+                UUID(0, 23), true).status == AssessmentPendingCoordinator.Status.REJECTED)
+            check(owner.replaceTerminal(terminal, revision, items, "rev-0002", 1,
+                key.attemptId, true).status == AssessmentPendingCoordinator.Status.REJECTED)
+            // Deliberately inject a terminal cancellation inconsistent with evidence.
+            // Replacement must fail closed, even though classify() treats it as terminal.
+            val file = File(dir, "assessment-pending-v1")
+            val cancelled = terminal.copy(phase = S.Phase.CANCELLED)
+            file.writeBytes(S.Codec.encode(cancelled))
+            check(owner.replaceTerminal(cancelled, revision, items, "rev-0002", 1,
+                UUID(0, 23), true).status == AssessmentPendingCoordinator.Status.CONFLICT)
+            check(pending.load() == cancelled && academic.load() == saved)
+            file.writeBytes(S.Codec.encode(terminal))
+            val replacement = requireNotNull(owner.replaceTerminal(terminal, revision, items, "rev-0002", 1,
+                UUID(0, 23), true).record)
+            check(replacement.phase == S.Phase.PENDING && replacement.version == terminal.version + 1)
+            check(replacement.key.activityId == "rev-0002" && replacement.key.attemptId != key.attemptId)
+            check(academic.load() == saved && pending.load() == replacement)
+            val restarted = AssessmentPendingCoordinator(academic, S(isolated))
+            check(restarted.recover(revision, items, 1).record == replacement)
+            val newIdentity = replacement.key.identity(UUID(0, 24), 1)
+            val next = requireNotNull(restarted.issue(replacement, newIdentity, revision, items, 1, true).record)
+            check(next.accepts(newIdentity) && !next.accepts(identity))
+            check(restarted.inspectCallback(identity, revision, items, 1).status ==
+                AssessmentPendingCoordinator.Status.REJECTED)
+            check(academic.load() == saved)
+            val restored = ReviewController.restore(items, saved.checkpoint)
+            check(!restored.canConsult() && restored.revealSolution() == null)
+        } finally {
+            check(dir.deleteRecursively())
         }
     }
 }
