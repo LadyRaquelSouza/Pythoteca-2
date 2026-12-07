@@ -73,6 +73,7 @@ internal object ReviewWorkerCheck {
                 check(idle(worker).view?.finished == true)
             } finally { idle(fresh); fresh.closeIsolated() }
             checkAssessmentProbe(context)
+            checkSplitAssessmentProbe(context)
             android.util.Log.i("PythotecaProbe","REVIEW_WORKER_OK")
         } finally {
             release.countDown()
@@ -172,6 +173,118 @@ internal object ReviewWorkerCheck {
         } finally {
             release.countDown()
             idle(worker)
+            worker.closeIsolated()
+            check(dir.deleteRecursively())
+        }
+    }
+
+    private fun checkSplitAssessmentProbe(context: Context) {
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),
+            "review-worker-exchange-").toFile()
+        val isolated = object : android.content.ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = dir
+        }
+        val store = ReviewCheckpointStore(isolated)
+        val pending = br.com.pythoteca.experimental.reader.assessment.AssessmentPendingStore(isolated)
+        val revision = "e".repeat(40)
+        val items = (1..2).map { n ->
+            ReviewBank.Activity("rev-000" + n, "Synthetic " + n, listOf("aula101"),
+                listOf("java"), "java", listOf("objective"), "family", 1,
+                "text", "Prompt", listOf("Hint"), "Reference", "Explanation", 2,
+                emptyList(), null)
+        }
+        val clock = java.util.concurrent.atomic.AtomicLong(1000L)
+        val worker = ReviewWorker.isolatedAssessmentProbe(store, pending, clock = { clock.get() })
+        fun idle(): ReviewWorker.State {
+            val deadline = SystemClock.elapsedRealtime() + 20000
+            while (worker.state.value.busy && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(10)
+            return worker.state.value.also { check(!it.busy && !it.error) }
+        }
+        fun apply(action: ReviewCoordinator.Action): ReviewWorker.State {
+            check(worker.apply(worker.state.value, action))
+            return idle()
+        }
+        fun begin(): UUID {
+            check(worker.beginAssessmentProbe(worker.state.value, revision, items, 1))
+            val state = idle()
+            check(state.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.WAITING)
+            return requireNotNull(state.assessmentProbeRequest)
+        }
+        fun receive(id: UUID, bytes: ByteArray): ReviewWorker.State {
+            check(worker.receiveAssessmentProbe(id, bytes))
+            return idle()
+        }
+        val response = """{"result":"correta","feedback":"Reference"}""".toByteArray(Charsets.UTF_8)
+        try {
+            check(worker.start(revision, items, ReviewSession.Purpose.RECOVERY))
+            idle()
+            apply(ReviewCoordinator.Action.Draft("First"))
+            val first = begin()
+            val original = requireNotNull(store.load())
+            // A different request cannot settle the live one.
+            check(receive(UUID.randomUUID(), response).assessmentProbeStatus ==
+                ReviewWorker.AssessmentProbeStatus.REJECTED)
+            check(worker.state.value.assessmentProbeRequest == first && store.load() == original)
+            check(worker.expireAssessmentProbe(first))
+            check(idle().assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.WAITING)
+            // Editing the assessed answer cancels before mutation, including ABA.
+            check(apply(ReviewCoordinator.Action.Draft("Changed")).outcome == ReviewCoordinator.Outcome.SAVED)
+            check(worker.state.value.assessmentProbeRequest == null)
+            apply(ReviewCoordinator.Action.Draft("First"))
+            check(receive(first, response).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.REJECTED)
+            check(store.load()!!.checkpoint.responses[0].assessmentEvidence == null)
+
+            val timeout = begin()
+            clock.addAndGet(30_000L)
+            // At the exclusive deadline even valid bytes cannot become evidence.
+            check(receive(timeout, response).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.TIMED_OUT)
+            check(worker.state.value.assessmentProbeRequest == null)
+            check(store.load()!!.checkpoint.responses[0].assessmentEvidence == null)
+
+            val malformed = begin()
+            check(receive(malformed, """{"result":"correta","extra":"bad"}""".toByteArray()).assessmentProbeStatus ==
+                ReviewWorker.AssessmentProbeStatus.TECHNICAL_PENDING)
+            check(store.load()!!.checkpoint.responses[0].assessmentEvidence == null)
+            val explicit = begin()
+            check(worker.cancelAssessmentProbe(worker.state.value, explicit))
+            check(idle().assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.CANCELLED)
+            check(receive(explicit, response).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.REJECTED)
+
+            val valid = begin()
+            // Navigation and another question's draft remain available during wait.
+            check(apply(ReviewCoordinator.Action.Move(1)).outcome == ReviewCoordinator.Outcome.SAVED)
+            check(apply(ReviewCoordinator.Action.Draft("Second")).outcome == ReviewCoordinator.Outcome.SAVED)
+            check(worker.state.value.assessmentProbeRequest == valid)
+            check(apply(ReviewCoordinator.Action.Finish).outcome == ReviewCoordinator.Outcome.REJECTED)
+            check(worker.archive(worker.state.value))
+            check(idle().outcome == ReviewCoordinator.Outcome.REJECTED)
+            check(worker.state.value.assessmentProbeRequest == valid)
+            val completed = receive(valid, response)
+            check(completed.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.COMPLETED)
+            check(completed.assessmentProbeRequest == null && completed.view?.position == 1)
+            check(completed.view?.response?.draft == "Second" && completed.view?.solution == null)
+            val saved = requireNotNull(store.load())
+            check(saved.checkpoint.responses[0].assessmentEvidence != null)
+            check(saved.checkpoint.responses[0].result == ReviewController.Result.UNANSWERED)
+            check(saved.checkpoint.responses[1].assessmentEvidence == null)
+            check(receive(valid, response).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.REJECTED)
+            check(store.load() == saved)
+            check(apply(ReviewCoordinator.Action.Move(0)).outcome == ReviewCoordinator.Outcome.SAVED)
+            check(apply(ReviewCoordinator.Action.Solution).outcome == ReviewCoordinator.Outcome.REJECTED)
+            // Explicit deadline polling, with no implicit reissuance.
+            apply(ReviewCoordinator.Action.Move(1))
+            val expired = begin()
+            clock.addAndGet(30_000L)
+            check(worker.expireAssessmentProbe(expired))
+            check(idle().assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.TIMED_OUT)
+            check(store.load()!!.checkpoint.responses[1].assessmentEvidence == null)
+            android.util.Log.i("PythotecaProbe", "REVIEW_ASSESSMENT_SPLIT_OK")
+        } finally {
+            val deadline = SystemClock.elapsedRealtime() + 20000
+            while (worker.state.value.busy && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(10)
             worker.closeIsolated()
             check(dir.deleteRecursively())
         }
