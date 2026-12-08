@@ -82,6 +82,7 @@ internal object ReviewWorkerCheck {
             checkAssessmentProbe(context)
             checkSplitAssessmentProbe(context)
             checkBoundedAssessmentDelivery(context)
+            checkAssessmentRecovery(context)
             android.util.Log.i("PythotecaProbe","REVIEW_WORKER_OK")
         } finally {
             release.countDown()
@@ -444,6 +445,123 @@ internal object ReviewWorkerCheck {
             if (!firstClosed) {
                 idle(worker)
                 worker.closeIsolated()
+            }
+            check(dir.deleteRecursively())
+        }
+    }
+
+    private fun checkAssessmentRecovery(context: Context) {
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),
+            "review-worker-recovery-").toFile()
+        val isolated = object : android.content.ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = dir
+        }
+        val store = ReviewCheckpointStore(isolated)
+        val pending = br.com.pythoteca.experimental.reader.assessment.AssessmentPendingStore(isolated)
+        val revision = "a".repeat(40)
+        val items = (1..2).map { n ->
+            ReviewBank.Activity("rev-000" + n, "Synthetic " + n, listOf("aula101"),
+                listOf("java"), "java", listOf("objective"), "family", 1,
+                "text", "Prompt", listOf("Hint"), "Reference", "Explanation", 2,
+                emptyList(), null)
+        }
+        val workers = mutableListOf<ReviewWorker>()
+        fun open(): ReviewWorker = ReviewWorker.isolatedAssessmentProbe(store, pending,
+            clock = { 1000L }).also { workers.add(it) }
+        fun idle(w: ReviewWorker): ReviewWorker.State {
+            val deadline = SystemClock.elapsedRealtime() + 20000
+            while (w.state.value.busy && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(10)
+            return w.state.value.also { check(!it.busy && !it.error) { "H2D recovery: idle" } }
+        }
+        fun close(w: ReviewWorker) {
+            idle(w)
+            w.closeIsolated()
+            workers.remove(w)
+        }
+        fun apply(w: ReviewWorker, action: ReviewCoordinator.Action): ReviewWorker.State {
+            check(w.apply(w.state.value, action))
+            return idle(w)
+        }
+        fun recover(w: ReviewWorker, rubric: Int = 1): ReviewWorker.State {
+            check(w.recoverAssessmentProbe(w.state.value, revision, items, rubric))
+            return idle(w)
+        }
+        fun abandon(w: ReviewWorker): ReviewWorker.State {
+            check(w.abandonRecoveredProbe(w.state.value, revision, items, 1))
+            return idle(w)
+        }
+        try {
+            val first = open()
+            check(first.start(revision, items, ReviewSession.Purpose.RECOVERY))
+            idle(first)
+            apply(first, ReviewCoordinator.Action.Draft("First"))
+            val before = requireNotNull(store.load())
+            check(first.beginAssessmentProbe(first.state.value, revision, items, 1))
+            val request = requireNotNull(idle(first).assessmentProbeRequest)
+            val flight = requireNotNull(pending.load())
+            close(first) // simulate process loss without settling the durable request
+            val second = open()
+            check(second.resume(revision, items))
+            val resumed = idle(second)
+            check(resumed.assessmentPresentation.notice == AssessmentPresentation.Notice.RECOVERY_REQUIRED)
+            check(resumed.assessmentProbeRequest == null && pending.load() == flight)
+            check(apply(second, ReviewCoordinator.Action.Draft("Changed")).outcome ==
+                ReviewCoordinator.Outcome.REJECTED)
+            check(recover(second, 2).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.REJECTED)
+            check(pending.load() == flight && store.load() == before)
+            val recovered = recover(second)
+            check(recovered.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.INTERRUPTED)
+            check(recovered.assessmentPresentation.question == AssessmentPresentation.Question.INTERRUPTED)
+            check(recovered.assessmentProbeRequest == null && !recovered.assessmentPresentation.canRevealReference)
+            val interrupted = requireNotNull(pending.load())
+            check(interrupted.phase ==
+                br.com.pythoteca.experimental.reader.assessment.AssessmentPendingStore.Phase.INTERRUPTED)
+            check(recover(second).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.INTERRUPTED)
+            check(pending.load() == interrupted)
+            check(second.receiveAssessmentProbe(request, """{"result":"correta"}""".toByteArray()))
+            check(idle(second).assessmentPresentation.question == AssessmentPresentation.Question.INTERRUPTED)
+            check(second.beginAssessmentProbe(second.state.value, revision, items, 1))
+            check(idle(second).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.REJECTED)
+            check(apply(second, ReviewCoordinator.Action.Move(1)).assessmentPresentation.notice ==
+                AssessmentPresentation.Notice.INTERRUPTED)
+            check(second.state.value.assessmentPresentation.question == AssessmentPresentation.Question.NO_RESPONSE)
+            check(apply(second, ReviewCoordinator.Action.Finish).outcome == ReviewCoordinator.Outcome.REJECTED)
+            check(abandon(second).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.CANCELLED)
+            check(pending.load()?.phase ==
+                br.com.pythoteca.experimental.reader.assessment.AssessmentPendingStore.Phase.CANCELLED)
+            check(store.load()!!.checkpoint.responses == before.checkpoint.responses)
+            apply(second, ReviewCoordinator.Action.Move(0))
+            check(second.beginAssessmentProbe(second.state.value, revision, items, 1))
+            val fresh = requireNotNull(idle(second).assessmentProbeRequest)
+            check(fresh != request)
+            check(second.cancelAssessmentProbe(second.state.value, fresh))
+            idle(second)
+            close(second)
+
+            // Simulate loss after durable preparation, before issuance.
+            val cancelled = requireNotNull(pending.load())
+            val unsentKey = cancelled.key.copy(attemptId = UUID.randomUUID())
+            val unsent = requireNotNull(pending.replaceTerminal(cancelled, unsentKey))
+            val third = open()
+            check(third.resume(revision, items))
+            idle(third)
+            val prepared = recover(third)
+            check(prepared.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.UNSENT)
+            check(prepared.assessmentPresentation.question == AssessmentPresentation.Question.UNSENT)
+            check(prepared.assessmentProbeRequest == null && pending.load() == unsent)
+            check(abandon(third).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.CANCELLED)
+            check(apply(third, ReviewCoordinator.Action.Draft("New draft")).outcome ==
+                ReviewCoordinator.Outcome.SAVED)
+            check(store.load()!!.checkpoint.responses[0].assessmentEvidence == null)
+            android.util.Log.i("PythotecaProbe", "REVIEW_ASSESSMENT_RECOVERY_OK")
+        } finally {
+            workers.toList().forEach { w ->
+                val deadline = SystemClock.elapsedRealtime() + 20000
+                while (w.state.value.busy && SystemClock.elapsedRealtime() < deadline)
+                    SystemClock.sleep(10)
+                w.closeIsolated()
             }
             check(dir.deleteRecursively())
         }
