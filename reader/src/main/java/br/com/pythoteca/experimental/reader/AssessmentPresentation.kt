@@ -31,7 +31,8 @@ internal object AssessmentPresentation {
         if (error || view?.requiresReload == true ||
             status == ReviewWorker.AssessmentProbeStatus.RELOAD_REQUIRED)
             return View(Question.UNAVAILABLE, notice = Notice.RELOAD_REQUIRED)
-        if (view == null) return View()
+        if (view == null) return View(notice = if (status == ReviewWorker.AssessmentProbeStatus.RECOVERY_REQUIRED)
+            Notice.RECOVERY_REQUIRED else Notice.NONE)
         val response = view.response
         val question = when {
             response.assessmentEvidence != null -> Question.EXPERIMENTAL_RECORDED
