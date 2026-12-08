@@ -43,7 +43,8 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         val capacity: ReviewCheckpointStore.Capacity? = null,
         val capacityUnavailable: Boolean = false,
         val assessmentProbeStatus: AssessmentProbeStatus? = null,
-        val assessmentProbeRequest: UUID? = null
+        val assessmentProbeRequest: UUID? = null,
+        val assessmentPresentation: AssessmentPresentation.View = AssessmentPresentation.View()
     )
     enum class AssessmentProbeStatus { WAITING, COMPLETED, CANCELLED, TIMED_OUT, TECHNICAL_PENDING, REJECTED, RELOAD_REQUIRED }
     enum class RecommendationStatus { STARTED, NO_ELIGIBLE, ROUND_EXHAUSTED, SHORT_ROUND, HISTORY_UNAVAILABLE, SLOT_OCCUPIED }
@@ -89,7 +90,8 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
      */
     private fun dispatchLocked(before: State, delivery: Delivery?, operation: () -> State) {
         settlingRequest = delivery?.request
-        mutableState.value = before.copy(busy = true, outcome = null, error = false)
+        mutableState.value = before.copy(busy = true, outcome = null, error = false,
+            assessmentPresentation = before.assessmentPresentation.copy(busy = true, canRevealReference = false))
         executor.execute {
             val next = try { beforeOperation(); operation() } catch (_: Exception) {
                 coordinator = null
@@ -98,8 +100,17 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
             }
             synchronized(gate) {
                 settlingRequest = null
+                val active = probeFlight
+                val selected = next.view
+                val sameSession = active != null && selected != null &&
+                    active.record.key.sessionId.toString() == selected.sessionId
+                val sameQuestion = sameSession &&
+                    active?.record?.key?.activityId == selected?.question?.id
+                val presentation = AssessmentPresentation.project(selected, sameQuestion,
+                    sameSession && !sameQuestion, next.assessmentProbeStatus, next.error)
                 val published = next.copy(busy = false, generation = before.generation + 1,
-                    workerId = workerId, assessmentProbeRequest = probeFlight?.ticket?.identity?.requestId)
+                    workerId = workerId, assessmentProbeRequest = active?.ticket?.identity?.requestId,
+                    assessmentPresentation = presentation)
                 val queued = mailbox
                 mailbox = null
                 if (queued != null && queued.request == published.assessmentProbeRequest &&

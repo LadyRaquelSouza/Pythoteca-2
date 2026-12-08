@@ -32,11 +32,15 @@ internal object ReviewWorkerCheck {
             check(worker.start(revision,listOf(item),ReviewSession.Purpose.RECOVERY))
             check(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
             check(worker.state.value.busy)
+            check(worker.state.value.assessmentPresentation.busy) { "H2D: projection check 35" }
+            check(!worker.state.value.assessmentPresentation.canRevealReference) { "H2D: projection check 36" }
             check(!worker.resume(revision,listOf(item)))
             check(!worker.start(revision,listOf(item),ReviewSession.Purpose.RECOVERY))
             release.countDown()
             val initial = idle(worker)
             check(initial.view != null)
+            check(initial.assessmentPresentation.question == AssessmentPresentation.Question.OBJECTIVE) { "H2D: projection check 42" }
+            check(!initial.assessmentPresentation.canRevealReference) { "H2D: projection check 43" }
             check(worker.apply(initial,ReviewCoordinator.Action.Draft("b")))
             val drafted = idle(worker)
             check(drafted.outcome == ReviewCoordinator.Outcome.SAVED)
@@ -56,6 +60,7 @@ internal object ReviewWorkerCheck {
             val submitted = idle(worker)
             check(submitted.outcome == ReviewCoordinator.Outcome.SAVED)
             check(submitted.view?.response?.result == ReviewController.Result.CORRECT)
+            check(submitted.assessmentPresentation.canRevealReference) { "H2D: projection check 63" }
             val fresh = ReviewWorker.isolated(ReviewCheckpointStore(context,name))
             try {
                 check(fresh.resume(revision,listOf(item)))
@@ -65,6 +70,8 @@ internal object ReviewWorkerCheck {
                 check(idle(fresh).view?.finished == true)
                 check(worker.apply(submitted,ReviewCoordinator.Action.Hint))
                 check(idle(worker).outcome == ReviewCoordinator.Outcome.RELOAD_REQUIRED)
+                check(worker.state.value.assessmentPresentation.question == AssessmentPresentation.Question.UNAVAILABLE) { "H2D: projection check 73" }
+                check(!worker.state.value.assessmentPresentation.canRevealReference) { "H2D: projection check 74" }
                 check(worker.resume(revision,listOf(item)))
                 check(idle(worker).view?.finished == true)
                 check(worker.resume("b".repeat(40),listOf(item)))
@@ -211,6 +218,8 @@ internal object ReviewWorkerCheck {
             check(worker.beginAssessmentProbe(worker.state.value, revision, items, 1))
             val state = idle()
             check(state.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.WAITING)
+            check(state.assessmentPresentation.question == AssessmentPresentation.Question.WAITING) { "H2D: projection check 221" }
+            check(!state.assessmentPresentation.canRevealReference) { "H2D: projection check 222" }
             return requireNotNull(state.assessmentProbeRequest)
         }
         fun receive(id: UUID, bytes: ByteArray): ReviewWorker.State {
@@ -222,16 +231,21 @@ internal object ReviewWorkerCheck {
             check(worker.start(revision, items, ReviewSession.Purpose.RECOVERY))
             idle()
             apply(ReviewCoordinator.Action.Draft("First"))
+            check(worker.state.value.assessmentPresentation.question == AssessmentPresentation.Question.UNCONFIRMED) { "H2D: projection check 234" }
             val first = begin()
             val original = requireNotNull(store.load())
             // A different request cannot settle the live one.
             check(receive(UUID.randomUUID(), response).assessmentProbeStatus ==
                 ReviewWorker.AssessmentProbeStatus.REJECTED)
             check(worker.state.value.assessmentProbeRequest == first && store.load() == original)
+            check(worker.state.value.assessmentPresentation.question == AssessmentPresentation.Question.WAITING) { "H2D: projection check 241" }
+            check(worker.state.value.assessmentPresentation.notice == AssessmentPresentation.Notice.NONE) { "H2D: projection check 242" }
             check(worker.expireAssessmentProbe(first))
             check(idle().assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.WAITING)
             // Editing the assessed answer cancels before mutation, including ABA.
             check(apply(ReviewCoordinator.Action.Draft("Changed")).outcome == ReviewCoordinator.Outcome.SAVED)
+            check(worker.state.value.assessmentPresentation.question == AssessmentPresentation.Question.UNCONFIRMED) { "H2D: projection check 247" }
+            check(worker.state.value.assessmentPresentation.notice == AssessmentPresentation.Notice.CANCELLED) { "H2D: projection check 248" }
             check(worker.state.value.assessmentProbeRequest == null)
             apply(ReviewCoordinator.Action.Draft("First"))
             check(receive(first, response).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.REJECTED)
@@ -241,12 +255,16 @@ internal object ReviewWorkerCheck {
             clock.addAndGet(30_000L)
             // At the exclusive deadline even valid bytes cannot become evidence.
             check(receive(timeout, response).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.TIMED_OUT)
+            check(worker.state.value.assessmentPresentation.notice == AssessmentPresentation.Notice.TIMEOUT) { "H2D: projection check 258" }
+            check(worker.state.value.assessmentPresentation.question == AssessmentPresentation.Question.UNCONFIRMED) { "H2D: projection check 259" }
             check(worker.state.value.assessmentProbeRequest == null)
             check(store.load()!!.checkpoint.responses[0].assessmentEvidence == null)
 
             val malformed = begin()
             check(receive(malformed, """{"result":"correta","extra":"bad"}""".toByteArray()).assessmentProbeStatus ==
                 ReviewWorker.AssessmentProbeStatus.TECHNICAL_PENDING)
+            check(worker.state.value.assessmentPresentation.notice == AssessmentPresentation.Notice.TECHNICAL_PENDING) { "H2D: projection check 266" }
+            check(!worker.state.value.assessmentPresentation.canRevealReference) { "H2D: projection check 267" }
             check(store.load()!!.checkpoint.responses[0].assessmentEvidence == null)
             val explicit = begin()
             check(worker.cancelAssessmentProbe(worker.state.value, explicit))
@@ -256,6 +274,8 @@ internal object ReviewWorkerCheck {
             val valid = begin()
             // Navigation and another question's draft remain available during wait.
             check(apply(ReviewCoordinator.Action.Move(1)).outcome == ReviewCoordinator.Outcome.SAVED)
+            check(worker.state.value.assessmentPresentation.waitingElsewhere) { "H2D: projection check 277" }
+            check(worker.state.value.assessmentPresentation.question == AssessmentPresentation.Question.NO_RESPONSE) { "H2D: projection check 278" }
             check(apply(ReviewCoordinator.Action.Draft("Second")).outcome == ReviewCoordinator.Outcome.SAVED)
             check(worker.state.value.assessmentProbeRequest == valid)
             check(apply(ReviewCoordinator.Action.Finish).outcome == ReviewCoordinator.Outcome.REJECTED)
@@ -266,6 +286,9 @@ internal object ReviewWorkerCheck {
             check(completed.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.COMPLETED)
             check(completed.assessmentProbeRequest == null && completed.view?.position == 1)
             check(completed.view?.response?.draft == "Second" && completed.view?.solution == null)
+            check(completed.assessmentPresentation.question == AssessmentPresentation.Question.UNCONFIRMED) { "H2D: projection check 289" }
+            check(completed.assessmentPresentation.notice == AssessmentPresentation.Notice.EXPERIMENTAL_RECORDED) { "H2D: projection check 290" }
+            check(!completed.assessmentPresentation.waitingElsewhere) { "H2D: projection check 291" }
             val saved = requireNotNull(store.load())
             check(saved.checkpoint.responses[0].assessmentEvidence != null)
             check(saved.checkpoint.responses[0].result == ReviewController.Result.UNANSWERED)
@@ -273,6 +296,36 @@ internal object ReviewWorkerCheck {
             check(receive(valid, response).assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.REJECTED)
             check(store.load() == saved)
             check(apply(ReviewCoordinator.Action.Move(0)).outcome == ReviewCoordinator.Outcome.SAVED)
+            val experimentalView = requireNotNull(worker.state.value.view)
+            val evidence = requireNotNull(experimentalView.response.assessmentEvidence)
+            val neutral = worker.state.value.assessmentPresentation
+            check(neutral.question == AssessmentPresentation.Question.EXPERIMENTAL_RECORDED)
+            check(!neutral.canRevealReference && neutral.notice == AssessmentPresentation.Notice.NONE)
+            // All four experimental verdicts have exactly the same projection.
+            for (verdict in br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Verdict.entries) {
+                val changed = experimentalView.copy(response = experimentalView.response.copy(
+                    assessmentEvidence = evidence.copy(verdict = verdict)))
+                check(AssessmentPresentation.project(changed, false, false, null, false) == neutral)
+            }
+            val legacy = experimentalView.copy(response = experimentalView.response.copy(
+                result = ReviewController.Result.SELF_REVIEWED, assessmentEvidence = null))
+            check(AssessmentPresentation.project(legacy, false, false, null, false).let {
+                it.question == AssessmentPresentation.Question.LEGACY_UNCONFIRMED && !it.canRevealReference
+            })
+            check(!neutral.toString().contains(evidence.requestId.toString()))
+            // "Reference" alone also occurs in the safe field name
+            // canRevealReference; use unique payload markers instead.
+            val marker = "PRIVATE_PAYLOAD_7f2b9"
+            val marked = experimentalView.copy(solution = marker + "_solution",
+                feedback = marker + "_feedback", hints = listOf(marker + "_hint"),
+                response = experimentalView.response.copy(draft = marker + "_draft"))
+            val projected = AssessmentPresentation.project(marked, false, false, null, false)
+            check(projected == neutral) { "H2D: projection depends on protected payload" }
+            check(!projected.toString().contains(marker)) { "H2D: protected payload leaked" }
+            check(AssessmentPresentation.View::class.java.declaredFields
+                .filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) || it.isSynthetic }
+                .map { it.name }.toSet() == setOf("question", "waitingElsewhere", "notice",
+                    "busy", "canRevealReference")) { "H2D: projection field boundary changed" }
             check(apply(ReviewCoordinator.Action.Solution).outcome == ReviewCoordinator.Outcome.REJECTED)
             // Explicit deadline polling, with no implicit reissuance.
             apply(ReviewCoordinator.Action.Move(1))
