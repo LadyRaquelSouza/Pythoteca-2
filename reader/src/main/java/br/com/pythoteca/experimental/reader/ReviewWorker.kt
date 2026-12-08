@@ -73,7 +73,7 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
     private fun hasUnresolvedProbe(): Boolean {
         if (probeFlight != null || probePending == null) return false
         val record = probePending.load()
-        recoveryRequired = record?.phase in unresolvedPhases
+        recoveryRequired = record != null && record.phase in unresolvedPhases
         if (!recoveryRequired || recoveredProbe != record) recoveredProbe = null
         return recoveryRequired
     }
@@ -520,6 +520,13 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
             val verified = ReviewCoordinator.resume(store, revision, copy)
                 ?: return@enqueue probeUncertain(view)
             if (verified.view() != view) return@enqueue probeUncertain(view)
+            val index = saved.activityIds.indexOf(original.key.activityId)
+            val purpose = when (saved.checkpoint.purpose) {
+                ReviewSession.Purpose.RECOVERY -> AssessmentUsage.Purpose.RECOVERY
+                ReviewSession.Purpose.DIAGNOSTIC -> AssessmentUsage.Purpose.DIAGNOSTIC
+            }
+            if (index < 0 || saved.checkpoint.activityDigests.getOrNull(index) != original.key.activityDigest ||
+                purpose != original.key.purpose) return@enqueue probeUncertain(view)
             val owner = AssessmentPendingCoordinator(store, pending)
             val result = owner.recover(revision, copy, rubricRevision)
             recoveredProbe = null
