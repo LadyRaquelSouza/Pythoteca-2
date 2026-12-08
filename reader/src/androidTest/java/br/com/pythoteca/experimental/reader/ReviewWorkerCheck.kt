@@ -555,6 +555,38 @@ internal object ReviewWorkerCheck {
             check(apply(third, ReviewCoordinator.Action.Draft("New draft")).outcome ==
                 ReviewCoordinator.Outcome.SAVED)
             check(store.load()!!.checkpoint.responses[0].assessmentEvidence == null)
+            // A durable evidence write may precede slot completion. Recreate
+            // this interruption window using only the disposable fixture.
+            check(third.beginAssessmentProbe(third.state.value, revision, items, 1))
+            val finalRequest = requireNotNull(idle(third).assessmentProbeRequest)
+            val finalFlight = requireNotNull(pending.load())
+            close(third)
+            val finalSaved = requireNotNull(store.load())
+            val identity = finalFlight.key.identity(finalRequest, finalFlight.generation)
+            val candidate = requireNotNull(
+                br.com.pythoteca.experimental.reader.assessment.AssessmentAcademicCommit.prepare(
+                    finalFlight, identity,
+                    br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Result.Academic(
+                        br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Verdict.CORRECT),
+                    finalSaved, revision, items, 1))
+            check(br.com.pythoteca.experimental.reader.assessment.AssessmentEvidenceWriter(store, pending)
+                .commit(candidate, revision, items, 1) ==
+                br.com.pythoteca.experimental.reader.assessment.AssessmentEvidenceWriter.Outcome.SAVED)
+            val withEvidence = requireNotNull(store.load())
+            check(pending.load() == finalFlight)
+            val fourth = open()
+            check(fourth.resume(revision, items))
+            idle(fourth)
+            val completed = recover(fourth)
+            check(completed.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.COMPLETED)
+            check(completed.assessmentPresentation.question == AssessmentPresentation.Question.EXPERIMENTAL_RECORDED)
+            check(!completed.assessmentPresentation.canRevealReference && completed.assessmentProbeRequest == null)
+            check(store.load() == withEvidence)
+            check(pending.load()?.phase ==
+                br.com.pythoteca.experimental.reader.assessment.AssessmentPendingStore.Phase.COMPLETED)
+            check(completed.view?.response?.result == ReviewController.Result.UNANSWERED)
+            check(completed.view?.solution == null)
+            close(fourth)
             android.util.Log.i("PythotecaProbe", "REVIEW_ASSESSMENT_RECOVERY_OK")
         } finally {
             workers.toList().forEach { w ->
