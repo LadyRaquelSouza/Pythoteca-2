@@ -46,7 +46,8 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         val assessmentProbeRequest: UUID? = null,
         val assessmentPresentation: AssessmentPresentation.View = AssessmentPresentation.View()
     )
-    enum class AssessmentProbeStatus { WAITING, COMPLETED, CANCELLED, TIMED_OUT, TECHNICAL_PENDING, REJECTED, RELOAD_REQUIRED }
+    enum class AssessmentProbeStatus { WAITING, COMPLETED, CANCELLED, TIMED_OUT, TECHNICAL_PENDING,
+        RECOVERY_REQUIRED, UNSENT, INTERRUPTED, REJECTED, RELOAD_REQUIRED }
     enum class RecommendationStatus { STARTED, NO_ELIGIBLE, ROUND_EXHAUSTED, SHORT_ROUND, HISTORY_UNAVAILABLE, SLOT_OCCUPIED }
     private val executor = Executors.newSingleThreadExecutor()
     private val workerId = java.util.UUID.randomUUID().toString()
@@ -60,6 +61,22 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         val ticket: AssessmentRoute.Ticket, val revision: String,
         val items: List<ReviewBank.Activity>, val rubricRevision: Int)
     private var probeFlight: ProbeFlight? = null // worker thread only
+    private var recoveryRequired = false
+    private var recoveredProbe: AssessmentPendingStore.Record? = null
+    private val unresolvedPhases = setOf(AssessmentPendingStore.Phase.PENDING,
+        AssessmentPendingStore.Phase.IN_FLIGHT, AssessmentPendingStore.Phase.INTERRUPTED)
+
+    /** An unresolved durable slot is not a live request. Until explicitly
+     * recovered and abandoned, allow navigation but no academic mutations.
+     * No store reads on the production (non-probe) worker.
+     */
+    private fun hasUnresolvedProbe(): Boolean {
+        if (probeFlight != null || probePending == null) return false
+        val record = probePending.load()
+        recoveryRequired = record != null && record.phase in unresolvedPhases
+        if (!recoveryRequired || recoveredProbe != record) recoveredProbe = null
+        return recoveryRequired
+    }
     private enum class ProbeEvent { RESPONSE, CANCEL, EXPIRE }
 
     // All mailbox/timer bookkeeping is under gate; only the worker accesses
@@ -96,6 +113,8 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
             val next = try { beforeOperation(); operation() } catch (_: Exception) {
                 coordinator = null
                 probeFlight = null
+                recoveredProbe = null
+                recoveryRequired = probePending != null
                 State(view = before.view, error = true)
             }
             synchronized(gate) {
@@ -106,8 +125,19 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
                     active.record.key.sessionId.toString() == selected.sessionId
                 val sameQuestion = sameSession &&
                     active?.record?.key?.activityId == selected?.question?.id
+                val recovered = recoveredProbe
+                val recoveryForCurrent = recovered != null && selected != null &&
+                    recovered.key.sessionId.toString() == selected.sessionId &&
+                    recovered.key.activityId == selected.question.id
+                val recoveryStatus = when {
+                    recovered?.phase == AssessmentPendingStore.Phase.PENDING -> AssessmentProbeStatus.UNSENT
+                    recovered?.phase == AssessmentPendingStore.Phase.INTERRUPTED -> AssessmentProbeStatus.INTERRUPTED
+                    recoveryRequired -> AssessmentProbeStatus.RECOVERY_REQUIRED
+                    else -> null
+                }
                 val presentation = AssessmentPresentation.project(selected, sameQuestion,
-                    sameSession && !sameQuestion, next.assessmentProbeStatus, next.error)
+                    sameSession && !sameQuestion, recoveryStatus ?: next.assessmentProbeStatus,
+                    next.error, recoveryForCurrent)
                 val published = next.copy(busy = false, generation = before.generation + 1,
                     workerId = workerId, assessmentProbeRequest = active?.ticket?.identity?.requestId,
                     assessmentPresentation = presentation)
@@ -185,7 +215,7 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         require(items.size in 1..50)
         val copy = snapshot(items)
         return enqueue {
-            if (probeFlight != null) return@enqueue probeState(AssessmentProbeStatus.REJECTED)
+            if (probeFlight != null || hasUnresolvedProbe()) return@enqueue probeState(AssessmentProbeStatus.REJECTED)
             val next = ReviewCoordinator.start(store, revision, copy, purpose)
             coordinator = next
             State(view = next.view())
@@ -210,7 +240,7 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         val known = knownModules.toSet()
         val options = request.copy(formats = request.formats.toSet())
         return enqueue(expected) {
-            if (probeFlight != null) return@enqueue probeState(AssessmentProbeStatus.REJECTED)
+            if (probeFlight != null || hasUnresolvedProbe()) return@enqueue probeState(AssessmentProbeStatus.REJECTED)
             if (store.load() != null) {
                 State(view = coordinator?.view(), recommendationStatus = RecommendationStatus.SLOT_OCCUPIED)
             } else {
@@ -262,6 +292,8 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         return enqueue {
             if (probeFlight != null) return@enqueue probeState(AssessmentProbeStatus.REJECTED)
             coordinator = ReviewCoordinator.resume(store, revision, copy)
+            recoveredProbe = null
+            hasUnresolvedProbe()
             State(view = coordinator?.view())
         }
     }
@@ -274,6 +306,8 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
                 error = current == null)
         } else {
             val active = probeFlight
+            if (active == null && hasUnresolvedProbe() && action !is ReviewCoordinator.Action.Move)
+                return@enqueue State(view = current.view(), outcome = ReviewCoordinator.Outcome.REJECTED)
             var assessmentStatus: AssessmentProbeStatus? = null
             if (active != null && action == ReviewCoordinator.Action.Finish)
                 return@enqueue State(view = current.view(), outcome = ReviewCoordinator.Outcome.REJECTED)
@@ -296,6 +330,8 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
 
     private fun probeUncertain(view: ReviewCoordinator.View?): State {
         probeFlight = null
+        recoveredProbe = null
+        recoveryRequired = probePending != null
         coordinator = null
         return State(view = view, error = true,
             assessmentProbeStatus = AssessmentProbeStatus.RELOAD_REQUIRED)
@@ -306,7 +342,7 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
      */
     private fun beginProbe(expected: State, revision: String, copy: List<ReviewBank.Activity>,
                            rubricRevision: Int, pending: AssessmentPendingStore): State {
-        if (probeFlight != null) return probeState(AssessmentProbeStatus.REJECTED)
+        if (probeFlight != null || hasUnresolvedProbe()) return probeState(AssessmentProbeStatus.REJECTED)
         val current = coordinator ?: return probeState(AssessmentProbeStatus.REJECTED)
         val view = current.view()
         if (view != expected.view || view.requiresReload || view.finished ||
@@ -456,9 +492,106 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
             offerDeliveryLocked(Delivery(request, ProbeEvent.EXPIRE), false)
         }
 
+    /** Explicit same-session recovery. The caller supplies verified original
+     * content and rubric; a mismatch must not invalidate or erase the slot.
+     * No exchange, provider selection, timer or resend is created.
+     */
+    internal fun recoverAssessmentProbe(expected: State, revision: String,
+                                        items: List<ReviewBank.Activity>, rubricRevision: Int): Boolean {
+        val pending = probePending ?: return false
+        require(items.size in 1..50 && rubricRevision > 0)
+        val copy = snapshot(items)
+        return enqueue(expected) {
+            if (probeFlight != null) return@enqueue probeState(AssessmentProbeStatus.REJECTED)
+            val view = coordinator?.view() ?: return@enqueue probeState(AssessmentProbeStatus.REJECTED)
+            if (view != expected.view || view.requiresReload) return@enqueue probeUncertain(view)
+            val saved = store.load() ?: return@enqueue probeUncertain(view)
+            val original = pending.load()
+            if (original == null) {
+                recoveredProbe = null
+                recoveryRequired = false
+                return@enqueue probeState(AssessmentProbeStatus.REJECTED)
+            }
+            if (original.key.sessionId.toString() != saved.sessionId ||
+                original.key.publicationRevision != revision ||
+                original.key.rubricRevision != rubricRevision ||
+                saved.publicationRevision != revision || saved.activityIds != copy.map { it.id() })
+                return@enqueue probeState(AssessmentProbeStatus.REJECTED)
+            val verified = ReviewCoordinator.resume(store, revision, copy)
+                ?: return@enqueue probeUncertain(view)
+            if (verified.view() != view) return@enqueue probeUncertain(view)
+            val index = saved.activityIds.indexOf(original.key.activityId)
+            val purpose = when (saved.checkpoint.purpose) {
+                ReviewSession.Purpose.RECOVERY -> AssessmentUsage.Purpose.RECOVERY
+                ReviewSession.Purpose.DIAGNOSTIC -> AssessmentUsage.Purpose.DIAGNOSTIC
+            }
+            if (index < 0 || saved.checkpoint.activityDigests.getOrNull(index) != original.key.activityDigest ||
+                purpose != original.key.purpose) return@enqueue probeUncertain(view)
+            val owner = AssessmentPendingCoordinator(store, pending)
+            val result = owner.recover(revision, copy, rubricRevision)
+            recoveredProbe = null
+            recoveryRequired = false
+            when (result.status) {
+                AssessmentPendingCoordinator.Status.INTERRUPTED,
+                AssessmentPendingCoordinator.Status.CURRENT -> {
+                    val record = requireNotNull(result.record)
+                    if (record.phase !in setOf(AssessmentPendingStore.Phase.PENDING,
+                            AssessmentPendingStore.Phase.INTERRUPTED)) return@enqueue probeUncertain(view)
+                    recoveredProbe = record
+                    recoveryRequired = true
+                    probeState(if (record.phase == AssessmentPendingStore.Phase.PENDING)
+                        AssessmentProbeStatus.UNSENT else AssessmentProbeStatus.INTERRUPTED)
+                }
+                AssessmentPendingCoordinator.Status.COMPLETED -> {
+                    coordinator = ReviewCoordinator.resume(store, revision, copy)
+                        ?: return@enqueue probeUncertain(view)
+                    probeState(AssessmentProbeStatus.COMPLETED)
+                }
+                AssessmentPendingCoordinator.Status.CANCELLED,
+                AssessmentPendingCoordinator.Status.INVALIDATED -> probeState(AssessmentProbeStatus.CANCELLED)
+                else -> probeUncertain(view)
+            }
+        }
+    }
+
+    /** Abandon only the explicitly recovered, still-identical pending record.
+     * Does not prove remote non-delivery or authorize a subsequent request.
+     */
+    internal fun abandonRecoveredProbe(expected: State, revision: String,
+                                        items: List<ReviewBank.Activity>, rubricRevision: Int): Boolean {
+        val pending = probePending ?: return false
+        require(items.size in 1..50 && rubricRevision > 0)
+        val copy = snapshot(items)
+        return enqueue(expected) {
+            val record = recoveredProbe ?: return@enqueue probeState(AssessmentProbeStatus.REJECTED)
+            val view = coordinator?.view() ?: return@enqueue probeUncertain(null)
+            if (probeFlight != null || view != expected.view || view.requiresReload ||
+                revision != record.key.publicationRevision || rubricRevision != record.key.rubricRevision)
+                return@enqueue probeState(AssessmentProbeStatus.REJECTED)
+            if (pending.load() != record) return@enqueue probeUncertain(view)
+            val saved = store.load() ?: return@enqueue probeUncertain(view)
+            if (saved.sessionId != record.key.sessionId.toString() ||
+                saved.publicationRevision != revision || saved.activityIds != copy.map { it.id() })
+                return@enqueue probeUncertain(view)
+            val verified = ReviewCoordinator.resume(store, revision, copy)
+                ?: return@enqueue probeUncertain(view)
+            if (verified.view() != view) return@enqueue probeUncertain(view)
+            val owner = AssessmentPendingCoordinator(store, pending)
+            val checked = owner.recover(revision, copy, rubricRevision)
+            if (checked.record != record || checked.status !in setOf(
+                    AssessmentPendingCoordinator.Status.CURRENT,
+                    AssessmentPendingCoordinator.Status.INTERRUPTED))
+                return@enqueue probeUncertain(view)
+            if (pending.cancel(record) == null) return@enqueue probeUncertain(view)
+            recoveredProbe = null
+            recoveryRequired = false
+            probeState(AssessmentProbeStatus.CANCELLED)
+        }
+    }
+
     /** Explicitly archive a completed session, then expose the empty active slot. */
     fun archive(expected: State): Boolean = enqueue(expected) {
-        if (probeFlight != null) return@enqueue State(view = coordinator?.view(),
+        if (probeFlight != null || hasUnresolvedProbe()) return@enqueue State(view = coordinator?.view(),
             outcome = ReviewCoordinator.Outcome.REJECTED)
         val current = coordinator
         if (current == null || current.view() != expected.view) {
