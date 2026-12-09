@@ -129,6 +129,18 @@ internal class AssessmentPendingStore(context: Context) {
             write(Record(key, version = current.version + 1))
         }
 
+    /** Cross-session replacement only after the owner proves the original
+     * terminal record against the complete local archive. No delete/create gap.
+     */
+    fun replaceArchivedTerminal(expected: Record, key: AssessmentBinding.Key): Record? =
+        synchronized(lock) {
+            val current = read() ?: return@synchronized null
+            if (current != expected || current.phase !in setOf(Phase.CANCELLED, Phase.COMPLETED) ||
+                current.version == Long.MAX_VALUE || key.attemptId == current.key.attemptId ||
+                key.sessionId == current.key.sessionId) return@synchronized null
+            write(Record(key, version = current.version + 1))
+        }
+
     /** Explicit issuance after fresh authorization and checkpoint revalidation.
      * Persist before any future send. UUID uniqueness beyond this slot is caller-owned.
      */
