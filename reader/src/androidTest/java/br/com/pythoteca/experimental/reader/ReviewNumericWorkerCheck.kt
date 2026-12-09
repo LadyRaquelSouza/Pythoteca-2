@@ -67,7 +67,11 @@ internal object ReviewNumericWorkerCheck {
             check(!recovered.error && recovered.view?.exercise?.notes == "rascunho 🐍")
             check(recovered.view?.exercise?.answer == "")
             val value = requireNotNull(recovered.view?.exercise).source
-            act(ReviewNumericCoordinator.Action.Answer(value))
+            val both = act(ReviewNumericCoordinator.Action.Draft(value,"rascunho 🐍"))
+            check(both.view?.exercise?.answer == value && both.view?.exercise?.notes == "rascunho 🐍")
+            check(worker.apply(both,ReviewNumericCoordinator.Action.Draft("0","x".repeat(16385))))
+            val rejected = idle()
+            check(rejected.outcome == ReviewNumericCoordinator.Outcome.REJECTED && rejected.view == both.view)
             val correct = act(ReviewNumericCoordinator.Action.Submit)
             check(correct.view?.exercise?.reference == value)
             val id = requireNotNull(correct.view?.exercise).sessionId
