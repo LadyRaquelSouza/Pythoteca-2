@@ -83,6 +83,7 @@ internal object ReviewWorkerCheck {
             checkSplitAssessmentProbe(context)
             checkBoundedAssessmentDelivery(context)
             checkAssessmentRecovery(context)
+            checkArchivedAssessmentTransition(context)
             android.util.Log.i("PythotecaProbe","REVIEW_WORKER_OK")
         } finally {
             release.countDown()
@@ -595,6 +596,99 @@ internal object ReviewWorkerCheck {
                     SystemClock.sleep(10)
                 w.closeIsolated()
             }
+            check(dir.deleteRecursively())
+        }
+    }
+
+    private fun checkArchivedAssessmentTransition(context: Context) {
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(),
+            "assessment-archive-transition-").toFile()
+        val isolated = object : android.content.ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = dir
+        }
+        val store = ReviewCheckpointStore(isolated)
+        val pending = br.com.pythoteca.experimental.reader.assessment.AssessmentPendingStore(isolated)
+        val worker = ReviewWorker.isolatedAssessmentProbe(store, pending, clock = { 1000L })
+        val items = listOf(ReviewBank.Activity("rev-0001", "Synthetic", listOf("aula101"),
+            listOf("java"), "java", listOf("objective"), "family", 1, "text",
+            "Prompt", listOf("Hint"), "Reference", "Explanation", 2, emptyList(), null))
+        val firstRevision = "a".repeat(40)
+        val secondRevision = "b".repeat(40)
+        fun idle(): ReviewWorker.State {
+            val deadline = SystemClock.elapsedRealtime() + 20000
+            while (worker.state.value.busy && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(10)
+            return worker.state.value.also { check(!it.busy) { "H2D archive: idle" } }
+        }
+        fun apply(action: ReviewCoordinator.Action): ReviewWorker.State {
+            check(worker.apply(worker.state.value, action))
+            return idle()
+        }
+        fun start(revision: String, purpose: ReviewSession.Purpose) {
+            check(worker.start(revision, items, purpose))
+            check(idle().view != null && !worker.state.value.error)
+            check(apply(ReviewCoordinator.Action.Draft("Synthetic answer")).outcome ==
+                ReviewCoordinator.Outcome.SAVED)
+        }
+        fun archive(): ReviewCheckpointCodec.Saved {
+            check(apply(ReviewCoordinator.Action.Finish).outcome == ReviewCoordinator.Outcome.SAVED)
+            val finished = requireNotNull(store.load())
+            check(worker.archive(worker.state.value))
+            check(idle().outcome == ReviewCoordinator.Outcome.SAVED)
+            check(store.load() == null && store.loadArchived(finished.sessionId) == finished)
+            return finished
+        }
+        fun begin(revision: String, rubric: Int): UUID {
+            check(worker.beginAssessmentProbe(worker.state.value, revision, items, rubric))
+            val state = idle()
+            check(state.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.WAITING)
+            return requireNotNull(state.assessmentProbeRequest)
+        }
+        try {
+            start(firstRevision, ReviewSession.Purpose.RECOVERY)
+            val oldRequest = begin(firstRevision, 1)
+            check(worker.receiveAssessmentProbe(oldRequest, """{"result":"correta"}""".toByteArray()))
+            check(idle().assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.COMPLETED)
+            val terminal = requireNotNull(pending.load())
+            val archived = archive()
+            check(archived.checkpoint.responses.single().assessmentEvidence != null)
+            check(store.history().single().summary.correct == 0)
+            // A fresh publication, purpose and rubric are permitted only after
+            // proof against the original archive, never by comparing new content.
+            start(secondRevision, ReviewSession.Purpose.DIAGNOSTIC)
+            val nextRequest = begin(secondRevision, 2)
+            check(nextRequest != oldRequest)
+            val next = requireNotNull(pending.load())
+            check(next.key.sessionId != terminal.key.sessionId && next.version > terminal.version)
+            check(next.key.attemptId != terminal.key.attemptId)
+            check(worker.receiveAssessmentProbe(oldRequest, """{"result":"correta"}""".toByteArray()))
+            check(idle().assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.REJECTED)
+            check(pending.load() == next && store.loadArchived(archived.sessionId) == archived)
+            check(worker.cancelAssessmentProbe(worker.state.value, nextRequest))
+            check(idle().assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.CANCELLED)
+            val cancelled = archive()
+            check(cancelled.checkpoint.responses.single().assessmentEvidence == null)
+            start(firstRevision, ReviewSession.Purpose.RECOVERY)
+            val third = begin(firstRevision, 1)
+            check(third != nextRequest && third != oldRequest)
+            check(worker.cancelAssessmentProbe(worker.state.value, third))
+            idle()
+            val thirdArchive = archive()
+            val last = requireNotNull(pending.load())
+            start(secondRevision, ReviewSession.Purpose.DIAGNOSTIC)
+            // Missing local archive must fail closed; summary/absence cannot
+            // authorize replacement. Delete only disposable synthetic fixture.
+            check(File(dir, "review-active-v1-archive/" + thirdArchive.sessionId).delete())
+            check(worker.beginAssessmentProbe(worker.state.value, secondRevision, items, 2))
+            val blocked = idle()
+            check(blocked.assessmentProbeStatus == ReviewWorker.AssessmentProbeStatus.RELOAD_REQUIRED)
+            check(pending.load() == last && store.loadArchived(archived.sessionId) == archived)
+            check(store.load()!!.checkpoint.responses.single().assessmentEvidence == null)
+            android.util.Log.i("PythotecaProbe", "REVIEW_ASSESSMENT_ARCHIVE_OK")
+        } finally {
+            idle()
+            worker.closeIsolated()
             check(dir.deleteRecursively())
         }
     }
