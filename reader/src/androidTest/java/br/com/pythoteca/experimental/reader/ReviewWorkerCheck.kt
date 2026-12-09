@@ -677,6 +677,23 @@ internal object ReviewWorkerCheck {
             val thirdArchive = archive()
             val last = requireNotNull(pending.load())
             start(secondRevision, ReviewSession.Purpose.DIAGNOSTIC)
+            // Integrated backup preserves the complete archived evidence, but
+            // not the operational pending slot. Restore into a distinct namespace.
+            val backup = java.io.ByteArrayOutputStream()
+            val receipt = ReviewIntegratedBackup.export(backup, dir, store,
+                ReviewNumericStore(isolated))
+            val backupBytes = backup.toByteArray()
+            check(ReviewIntegratedBackup.verify(backupBytes.inputStream(), dir) == receipt)
+            check(ReviewIntegratedBackup.restorePair(isolated, "assessment-fixture",
+                backupBytes.inputStream()) == receipt)
+            val restored = requireNotNull(ReviewIntegratedBackup.openPair(isolated, "assessment-fixture"))
+            check(restored.conventional.loadArchived(archived.sessionId) == archived)
+            check(restored.conventional.loadArchived(cancelled.sessionId) == cancelled)
+            check(restored.conventional.load() == store.load())
+            check(restored.conventional.history().all { it.summary.correct == 0 })
+            check(pending.load() == last)
+            val pairRoot = File(dir, "review-pair-assessment-fixture")
+            check(pairRoot.walkTopDown().none { it.name.startsWith("assessment-pending") })
             // Missing local archive must fail closed; summary/absence cannot
             // authorize replacement. Delete only disposable synthetic fixture.
             check(File(dir, "review-active-v1-archive/" + thirdArchive.sessionId).delete())
