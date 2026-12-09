@@ -84,6 +84,7 @@ internal object ReviewWorkerCheck {
             checkBoundedAssessmentDelivery(context)
             checkAssessmentRecovery(context)
             checkArchivedAssessmentTransition(context)
+            checkOfflineTransportBoundary()
             android.util.Log.i("PythotecaProbe","REVIEW_WORKER_OK")
         } finally {
             release.countDown()
@@ -728,5 +729,71 @@ internal object ReviewWorkerCheck {
             worker.closeIsolated()
             check(dir.deleteRecursively())
         }
+    }
+
+    private fun checkOfflineTransportBoundary() {
+        val policy = br.com.pythoteca.experimental.reader.assessment.AssessmentTransportPolicy
+        val request = br.com.pythoteca.experimental.reader.assessment.AssessmentTransportPolicy.Request.fixture(
+            br.com.pythoteca.experimental.reader.assessment.AssessmentContract.AcademicRequest(
+                "Synthetic prompt", "Synthetic criteria", "PRIVATE_FIXTURE_MARKER"))
+        check(policy.permitsEndpoint(request.endpoint) && request.method == "POST")
+        check(!request.followRedirects && request.acceptEncoding == "identity")
+        for (url in listOf("http://assessment.invalid/v1/evaluate",
+            "https://assessment.invalid.evil.invalid/v1/evaluate",
+            "https://assessment.invalid:443/v1/evaluate",
+            "https://assessment.invalid/v1/evaluate?x=1",
+            "https://assessment.invalid/v1/../v1/evaluate",
+            "https://user@assessment.invalid/v1/evaluate")) {
+            check(!policy.permitsEndpoint(url))
+        }
+        val original = request.body()
+        check(original.toString(Charsets.UTF_8).contains("PRIVATE_FIXTURE_MARKER"))
+        original.fill(0)
+        check(request.body().toString(Charsets.UTF_8).contains("PRIVATE_FIXTURE_MARKER"))
+        check(!request.toString().contains("PRIVATE_FIXTURE_MARKER"))
+
+        val valid = """{"result":"correta","feedback":"PRIVATE_MODEL_MARKER"}""".toByteArray()
+        val headers = listOf("Content-Type" to "application/json; charset=utf-8",
+            "Content-Length" to valid.size.toString(), "Content-Encoding" to "identity")
+        val academic = policy.readResponse(200, headers, valid.inputStream())
+        check(academic == br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Result.Academic(
+            br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Verdict.CORRECT))
+        check(!academic.toString().contains("PRIVATE_MODEL_MARKER"))
+
+        fun rejected(status: Int, metadata: List<Pair<String, String>>,
+                     reason: br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Failure) {
+            val unreadable = object : java.io.InputStream() {
+                override fun read(): Int = error("H2E: rejected metadata must not read body")
+            }
+            check(policy.readResponse(status, metadata, unreadable) ==
+                br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Result.Technical(reason))
+        }
+        val security = br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Failure.SECURITY_REJECTED
+        val invalid = br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Failure.INVALID_RESPONSE
+        rejected(302, headers, security)
+        rejected(200, headers + ("Location" to "https://evil.invalid"), security)
+        rejected(200, headers + ("content-length" to valid.size.toString()), security)
+        rejected(200, headers.filterNot { it.first == "Content-Encoding" } +
+            ("Content-Encoding" to "gzip"), security)
+        rejected(200, headers + ("Transfer-Encoding" to "chunked"), security)
+        rejected(200, headers + ("X-Injected" to "a\r\nb"), security)
+        rejected(200, List(33) { "X-Header-$it" to "x" }, security)
+        rejected(200, headers.filterNot { it.first == "Content-Type" }, invalid)
+        rejected(200, headers.filterNot { it.first == "Content-Length" } +
+            ("Content-Length" to "32769"), invalid)
+        rejected(429, headers,
+            br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Failure.RATE_LIMITED)
+        rejected(402, headers,
+            br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Failure.BILLING_UNKNOWN)
+        rejected(401, headers,
+            br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Failure.INVALID_CREDENTIAL)
+        rejected(503, headers,
+            br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Failure.IO_FAILURE)
+        val invalidResult = br.com.pythoteca.experimental.reader.assessment.AssessmentContract.Result.Technical(invalid)
+        check(policy.readResponse(200, headers, byteArrayOf(1).inputStream()) == invalidResult)
+        check(policy.readResponse(200, headers, (valid + byteArrayOf(0)).inputStream()) == invalidResult)
+        check(policy.readResponse(200, listOf("Content-Type" to "application/json"),
+            """{"result":"correta","extra":"x"}""".toByteArray().inputStream()) == invalidResult)
+        android.util.Log.i("PythotecaProbe", "ASSESSMENT_OFFLINE_TRANSPORT_OK")
     }
 }
