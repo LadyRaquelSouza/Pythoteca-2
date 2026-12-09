@@ -4,6 +4,7 @@ import br.com.pythoteca.experimental.reader.ReviewCheckpointStore
 import br.com.pythoteca.experimental.reader.ReviewCheckpointCodec
 import br.com.pythoteca.experimental.reader.ReviewController
 import br.com.pythoteca.experimental.reader.ReviewSession
+import br.com.pythoteca.experimental.reader.ReviewIntegratedBackup
 import br.com.pythoteca.experimental.reader.catalog.ReviewBank
 import java.util.UUID
 
@@ -161,6 +162,70 @@ internal class AssessmentPendingCoordinator(
         val next = pending.replaceTerminal(expected, key)
             ?: return@guarded Outcome(Status.REJECTED)
         Outcome(Status.CURRENT, next)
+    }
+
+    /** H2d.2b: only a full local archived checkpoint can release a terminal
+     * record for another session. A history summary, receipt or absent file is
+     * not proof. This verifies local identity, not publication authenticity or
+     * provenance of restored records. Never call ordinary recover against a
+     * different session first. The shared storage lock excludes cooperating
+     * history/backup changes across the proof and pending CAS.
+     */
+    fun replaceArchivedTerminal(expected: AssessmentPendingStore.Record, revision: String,
+                                items: List<ReviewBank.Activity>, activityId: String,
+                                rubricRevision: Int, attemptId: UUID,
+                                explicitIntent: Boolean): Outcome = guarded {
+        synchronized(ReviewIntegratedBackup.storageLock) {
+            if (ready || !explicitIntent || pending.load() != expected ||
+                expected.phase !in setOf(AssessmentPendingStore.Phase.CANCELLED,
+                    AssessmentPendingStore.Phase.COMPLETED) ||
+                expected.key.attemptId == attemptId) return@synchronized Outcome(Status.REJECTED)
+            val old = expected.key
+            val saved = checkpoints.load() ?: return@synchronized Outcome(Status.CONFLICT, expected)
+            if (saved.sessionId == old.sessionId.toString())
+                return@synchronized Outcome(Status.REJECTED)
+            val archived = checkpoints.loadArchived(old.sessionId.toString())
+                ?: return@synchronized Outcome(Status.CONFLICT, expected)
+            // Codec validates the entire envelope and any frozen response digest.
+            val index = archived.activityIds.indexOf(old.activityId)
+            val purpose = when (archived.checkpoint.purpose) {
+                ReviewSession.Purpose.RECOVERY -> AssessmentUsage.Purpose.RECOVERY
+                ReviewSession.Purpose.DIAGNOSTIC -> AssessmentUsage.Purpose.DIAGNOSTIC
+            }
+            if (!archived.checkpoint.finished || archived.sessionId != old.sessionId.toString() ||
+                archived.publicationRevision != old.publicationRevision || purpose != old.purpose ||
+                index < 0 || archived.checkpoint.activityDigests.getOrNull(index) != old.activityDigest)
+                return@synchronized Outcome(Status.CONFLICT, expected)
+            val evidence = archived.checkpoint.responses[index].assessmentEvidence
+            val related = archived.checkpoint.responses.count { response ->
+                response.assessmentEvidence?.let {
+                    it.attemptId == old.attemptId || it.requestId == expected.requestId
+                } == true
+            }
+            val proven = when (expected.phase) {
+                AssessmentPendingStore.Phase.COMPLETED -> related == 1 && evidence != null &&
+                    evidence.attemptId == old.attemptId && evidence.requestId == expected.requestId &&
+                    evidence.generation == expected.generation && evidence.rubricRevision == old.rubricRevision &&
+                    evidence.responseDigest == old.responseDigest
+                AssessmentPendingStore.Phase.CANCELLED -> related == 0 && evidence == null
+                else -> false
+            }
+            if (!proven) return@synchronized Outcome(Status.CONFLICT, expected)
+            if ((archived.checkpoint.responses + saved.checkpoint.responses).any {
+                    it.assessmentEvidence?.attemptId == attemptId })
+                return@synchronized Outcome(Status.REJECTED)
+            val key = try {
+                AssessmentBinding.bind(saved, revision, items, activityId, rubricRevision, attemptId)
+            } catch (_: IllegalArgumentException) {
+                return@synchronized Outcome(Status.REJECTED)
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                return@synchronized Outcome(Status.REJECTED)
+            }
+            val next = pending.replaceArchivedTerminal(expected, key)
+                ?: return@synchronized Outcome(Status.REJECTED)
+            ready = true
+            Outcome(Status.CURRENT, next)
+        }
     }
 
     /** Revalidate using a fresh committed checkpoint, not the UI draft. */
