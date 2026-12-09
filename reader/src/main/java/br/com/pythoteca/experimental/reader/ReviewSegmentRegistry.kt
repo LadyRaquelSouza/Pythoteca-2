@@ -61,6 +61,39 @@ internal class ReviewSegmentRegistry(private val root: File) {
 
     fun history(): List<List<ReviewHistory.Entry>> = ids().map { read(it) }
 
+    /** Retrieve only one full archived checkpoint, after validating every
+     * registered envelope and the unified history. Never publish a staged
+     * record before outer checksum, filename hash, EOF and duplicate checks.
+     * Caller holds the shared storage lock. Bounded by existing segment limits.
+     */
+    fun loadArchived(sessionId: String, local: List<ReviewHistory.Entry>): ReviewCheckpointCodec.Saved? {
+        require(java.util.UUID.fromString(sessionId).toString() == sessionId)
+        var found: ReviewCheckpointCodec.Saved? = null
+        val histories = ids().map { id ->
+            val source = segment(id)
+            require(Files.isRegularFile(source.toPath(), noFollow) && source.length() in 1..maxBytes)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val entries = ArrayList<ReviewHistory.Entry>()
+            val receipt = source.inputStream().use { raw ->
+                java.security.DigestInputStream(raw, digest).use { input ->
+                    ReviewHistoryBackup.parse(input) { saved, active ->
+                        require(!active)
+                        entries.add(ReviewHistory.entry(saved))
+                        if (saved.sessionId == sessionId) {
+                            require(found == null || found == saved) { "Conflicting archived checkpoint" }
+                            found = saved
+                        }
+                    }
+                }
+            }
+            require(!receipt.hasActive && receipt.archived > 0)
+            require(hashHex(digest.digest()) == id) { "Registered segment digest mismatch" }
+            entries
+        }
+        ReviewUnifiedHistory.merge(local, histories)
+        return found
+    }
+
     /** Upgrade legacy manifest before any transfer; verify all referenced records. */
     fun seal(): List<List<ReviewHistory.Entry>> {
         val current = ids()
