@@ -444,6 +444,23 @@ internal class ReviewCheckpointStore(context: Context, name: String = "review-ac
         readArchive(AtomicFile(File(archiveDir, sessionId)))
     }
 
+    /** Internal proof for terminal assessment replacement. Local and registered
+     * segment copies must agree; missing, incomplete or corrupted data is not
+     * permission to release the operational slot. Not a UI/history projection.
+     */
+    fun loadArchivedForAssessment(sessionId: String): ReviewCheckpointCodec.Saved? = synchronized(lock) {
+        require(UUID.fromString(sessionId).toString() == sessionId)
+        val target = File(archiveDir, sessionId)
+        val sidecars = listOf(target, File(target.path + ".bak"), File(target.path + ".new"))
+        require(sidecars.all { !exists(it) ||
+            java.nio.file.Files.isRegularFile(it.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) })
+        val local = readArchive(AtomicFile(target))
+        if (local == null) require(sidecars.none { exists(it) }) { "Unconfirmed archived checkpoint" }
+        val segmented = segments.loadArchived(sessionId, history())
+        require(local == null || segmented == null || local == segmented) { "Archive copies disagree" }
+        local ?: segmented
+    }
+
     /** Metadata-only inventory; counts physical files including recovery sidecars. */
     private fun inventory(directory: File = archiveDir): Inventory {
         if (!directory.exists()) return Inventory(emptySet(), ArchiveUsage(0,0))
