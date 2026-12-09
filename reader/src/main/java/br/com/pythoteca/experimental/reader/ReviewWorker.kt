@@ -356,25 +356,31 @@ internal class ReviewWorker private constructor(private val store: ReviewCheckpo
         if (verified.view() != view || saved.sessionId != view.sessionId)
             return probeUncertain(expected.view)
         val existing = pending.load()
-        // No cross-session release and no rubric-change inference in this probe.
-        if (existing != null && (existing.key.sessionId.toString() != saved.sessionId ||
-                existing.key.publicationRevision != revision ||
-                existing.key.rubricRevision != rubricRevision)) return probeState(AssessmentProbeStatus.REJECTED)
         val owner = AssessmentPendingCoordinator(store, pending)
-        val recovered = owner.recover(revision, copy, rubricRevision)
-        if (recovered.status == AssessmentPendingCoordinator.Status.RELOAD_REQUIRED ||
-            recovered.status == AssessmentPendingCoordinator.Status.CONFLICT)
-            return probeUncertain(expected.view)
         val attemptId = UUID.randomUUID()
-        val prepared = when (recovered.status) {
-            AssessmentPendingCoordinator.Status.EMPTY ->
-                owner.create(revision, copy, view.question.id, rubricRevision, attemptId)
-            AssessmentPendingCoordinator.Status.CANCELLED,
-            AssessmentPendingCoordinator.Status.INVALIDATED,
-            AssessmentPendingCoordinator.Status.COMPLETED ->
-                owner.replaceTerminal(requireNotNull(recovered.record), revision, copy,
-                    view.question.id, rubricRevision, attemptId, true)
-            else -> return probeState(AssessmentProbeStatus.REJECTED) // no automatic resend
+        val prepared = if (existing != null && existing.key.sessionId.toString() != saved.sessionId) {
+            // Prove the original terminal record against its full local archive
+            // before replacing it; never recover it using new session content.
+            owner.replaceArchivedTerminal(existing, revision, copy, view.question.id,
+                rubricRevision, attemptId, true)
+        } else {
+            if (existing != null && (existing.key.publicationRevision != revision ||
+                    existing.key.rubricRevision != rubricRevision))
+                return probeState(AssessmentProbeStatus.REJECTED)
+            val recovered = owner.recover(revision, copy, rubricRevision)
+            if (recovered.status == AssessmentPendingCoordinator.Status.RELOAD_REQUIRED ||
+                recovered.status == AssessmentPendingCoordinator.Status.CONFLICT)
+                return probeUncertain(expected.view)
+            when (recovered.status) {
+                AssessmentPendingCoordinator.Status.EMPTY ->
+                    owner.create(revision, copy, view.question.id, rubricRevision, attemptId)
+                AssessmentPendingCoordinator.Status.CANCELLED,
+                AssessmentPendingCoordinator.Status.INVALIDATED,
+                AssessmentPendingCoordinator.Status.COMPLETED ->
+                    owner.replaceTerminal(requireNotNull(recovered.record), revision, copy,
+                        view.question.id, rubricRevision, attemptId, true)
+                else -> return probeState(AssessmentProbeStatus.REJECTED)
+            }
         }
         if (prepared.status == AssessmentPendingCoordinator.Status.RELOAD_REQUIRED ||
             prepared.status == AssessmentPendingCoordinator.Status.CONFLICT)
