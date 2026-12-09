@@ -164,7 +164,7 @@ internal class AssessmentPendingCoordinator(
         Outcome(Status.CURRENT, next)
     }
 
-    /** H2d.2b: only a full local archived checkpoint can release a terminal
+    /** H2d.2b: only a full local or registered archived checkpoint can release a terminal
      * record for another session. A history summary, receipt or absent file is
      * not proof. This verifies local identity, not publication authenticity or
      * provenance of restored records. Never call ordinary recover against a
@@ -184,7 +184,7 @@ internal class AssessmentPendingCoordinator(
             val saved = checkpoints.load() ?: return@synchronized Outcome(Status.CONFLICT, expected)
             if (saved.sessionId == old.sessionId.toString())
                 return@synchronized Outcome(Status.REJECTED)
-            val archived = checkpoints.loadArchived(old.sessionId.toString())
+            val archived = checkpoints.loadArchivedForAssessment(old.sessionId.toString())
                 ?: return@synchronized Outcome(Status.CONFLICT, expected)
             // Codec validates the entire envelope and any frozen response digest.
             val index = archived.activityIds.indexOf(old.activityId)
