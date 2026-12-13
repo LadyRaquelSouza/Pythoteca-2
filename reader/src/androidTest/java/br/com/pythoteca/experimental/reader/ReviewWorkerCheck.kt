@@ -85,6 +85,8 @@ internal object ReviewWorkerCheck {
             checkAssessmentRecovery(context)
             checkArchivedAssessmentTransition(context)
             checkOfflineTransportBoundary()
+            AssessmentOfflineTransportCheck.run()
+            android.util.Log.i("PythotecaProbe", "ASSESSMENT_OFFLINE_LIFECYCLE_OK")
             android.util.Log.i("PythotecaProbe","REVIEW_WORKER_OK")
         } finally {
             release.countDown()

@@ -72,14 +72,21 @@ internal class AssessmentExchange(
      * supplied after the bounded read; stale and late bodies are never decoded.
      */
     fun received(ticket: AssessmentRoute.Ticket, now: Long,
-                 body: AssessmentBody.ReadResult): Event = accept(ticket, now) {
-        when (body) {
-            is AssessmentBody.ReadResult.Complete -> body.decode()
-            AssessmentBody.ReadResult.Rejected.INVALID_BODY -> AssessmentContract.Result.Technical(
-                AssessmentContract.Failure.INVALID_RESPONSE)
-            AssessmentBody.ReadResult.Rejected.IO_FAILURE -> AssessmentContract.Result.Technical(
-                AssessmentContract.Failure.IO_FAILURE)
+                 body: AssessmentBody.ReadResult): Event =
+        accept(ticket, now) { AssessmentBody.result(body) }
+
+    /** Only for the offline fixture boundary. Unlike [transportFailure], a
+     * validated fixture status can classify an HTTP timeout before our own
+     * deadline. An aborted read never settles the route: the owner decides
+     * cancellation or expiry first and then dispatches physical abort.
+     */
+    fun receivedOffline(ticket: AssessmentRoute.Ticket, now: Long,
+                        outcome: AssessmentOfflineTransport.Completion): Event = when (outcome) {
+        is AssessmentOfflineTransport.Completion.Body -> received(ticket, now, outcome.read)
+        is AssessmentOfflineTransport.Completion.Rejected -> accept(ticket, now) {
+            AssessmentContract.Result.Technical(outcome.failure)
         }
+        AssessmentOfflineTransport.Completion.Aborted -> Event.STALE
     }
 
     /** Technical failure must come from trusted local transport classification,
