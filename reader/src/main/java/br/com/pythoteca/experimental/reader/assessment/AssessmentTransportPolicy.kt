@@ -34,14 +34,18 @@ internal object AssessmentTransportPolicy {
         }
     }
 
-    /** Untrusted metadata already obtained by a bounded HTTP implementation.
+    sealed interface ResponsePlan {
+        data class Body(val length: Long?) : ResponsePlan
+        data class Rejected(val failure: AssessmentContract.Failure) : ResponsePlan
+    }
+
+    /** Untrusted metadata already obtained by a bounded implementation.
      * This function limits what it processes; it cannot limit allocations by
      * the upstream client. Caller must close body, enforce TLS, deadlines,
      * header limits, no decompression and physical cancellation at transport.
      */
-    fun readResponse(status: Int, headers: List<Pair<String, String>>,
-                     body: InputStream): AssessmentContract.Result {
-        fun failure(reason: AssessmentContract.Failure) = AssessmentContract.Result.Technical(reason)
+    fun planResponse(status: Int, headers: List<Pair<String, String>>): ResponsePlan {
+        fun failure(reason: AssessmentContract.Failure) = ResponsePlan.Rejected(reason)
         val rejected = failure(AssessmentContract.Failure.SECURITY_REJECTED)
         val invalid = failure(AssessmentContract.Failure.INVALID_RESPONSE)
         if (status !in 100..599 || headers.size > MAX_HEADERS) return rejected
@@ -75,11 +79,16 @@ internal object AssessmentTransportPolicy {
         })
         val type = normalized["content-type"]?.lowercase(Locale.ROOT)
         if (type !in setOf("application/json", "application/json; charset=utf-8")) return invalid
-        return when (val read = AssessmentBody.read(body, length)) {
-            is AssessmentBody.ReadResult.Complete -> read.decode()
-            AssessmentBody.ReadResult.Rejected.INVALID_BODY -> invalid
-            AssessmentBody.ReadResult.Rejected.IO_FAILURE ->
-                failure(AssessmentContract.Failure.IO_FAILURE)
-        }
+        if (length != null && length !in 1L..AssessmentWire.MAX_RESPONSE_BYTES.toLong())
+            return invalid
+        return ResponsePlan.Body(length)
     }
+
+    /** Original synchronous policy probe. The caller still owns [body]. */
+    fun readResponse(status: Int, headers: List<Pair<String, String>>,
+                     body: InputStream): AssessmentContract.Result =
+        when (val plan = planResponse(status, headers)) {
+            is ResponsePlan.Rejected -> AssessmentContract.Result.Technical(plan.failure)
+            is ResponsePlan.Body -> AssessmentBody.result(AssessmentBody.read(body, plan.length))
+        }
 }

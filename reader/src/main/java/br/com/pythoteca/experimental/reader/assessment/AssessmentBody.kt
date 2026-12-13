@@ -18,6 +18,15 @@ internal object AssessmentBody {
         enum class Rejected : ReadResult { INVALID_BODY, IO_FAILURE }
     }
 
+    /** Decode only after the route owner accepts the current ticket and time. */
+    fun result(read: ReadResult): AssessmentContract.Result = when (read) {
+        is ReadResult.Complete -> read.decode()
+        ReadResult.Rejected.INVALID_BODY -> AssessmentContract.Result.Technical(
+            AssessmentContract.Failure.INVALID_RESPONSE)
+        ReadResult.Rejected.IO_FAILURE -> AssessmentContract.Result.Technical(
+            AssessmentContract.Failure.IO_FAILURE)
+    }
+
     /** At most the allowed bytes plus one overflow probe. No available(),
      * readBytes(), unbounded accumulation or retry on zero progress.
      * IOException is technical, not evidence of quota or eligibility to retry.
