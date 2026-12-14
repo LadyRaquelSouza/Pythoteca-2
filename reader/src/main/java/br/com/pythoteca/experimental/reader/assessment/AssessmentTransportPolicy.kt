@@ -14,8 +14,8 @@ internal object AssessmentTransportPolicy {
     const val CONNECT_TIMEOUT_MS = 5_000
     const val TOTAL_TIMEOUT_MS = 30_000
     const val MAX_HEADERS = 32
-    private const val MAX_HEADER_VALUE = 1024
-    private const val MAX_HEADER_NAME = 64
+    const val MAX_HEADER_VALUE = 1024
+    const val MAX_HEADER_NAME = 64
 
     /** Deliberately exact allowlist; no redirects or URI normalization. */
     fun permitsEndpoint(url: String): Boolean = url == FIXTURE_ENDPOINT
