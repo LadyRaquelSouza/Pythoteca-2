@@ -87,6 +87,7 @@ internal object ReviewWorkerCheck {
             checkOfflineTransportBoundary()
             AssessmentOfflineTransportCheck.run()
             SyntheticAssessmentAdapterCheck.run()
+            SyntheticProviderEnvelopeCheck.run()
             android.util.Log.i("PythotecaProbe", "ASSESSMENT_OFFLINE_LIFECYCLE_OK")
             android.util.Log.i("PythotecaProbe","REVIEW_WORKER_OK")
         } finally {
